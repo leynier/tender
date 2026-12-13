@@ -171,7 +171,10 @@ export class Session {
       return;
     }
     const tag: string = req.tag ?? "";
-    if (!classify.isSideInfo(tag, req.payload)) this.wake(tag);
+    const side = classify.isSideInfo(tag, req.payload);
+    // Every request a sleeping machine could not answer: what to classify when a wake surprises.
+    log("proxy.asleep_unanswered", { id: this.m.id, tag, waits: side, payload: JSON.stringify(req.payload ?? null).slice(0, 160) });
+    if (!side) this.wake(tag);
     this.held.push(req);
   }
 

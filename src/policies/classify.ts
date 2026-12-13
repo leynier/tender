@@ -16,7 +16,13 @@ export const isVoidSignal = (tag: string) => VOID_SIGNALS.includes(tag) || tag.i
  * Live tails that carry nothing while asleep: held open, silent. `subscribePreviewEvents` replayed
  * would reopen tabs of an earlier session; no install runs on a sleeping machine.
  */
-export const SILENT_STREAMS = ["orchestration.subscribePromptSuggestion", "provider.install.subscribe", "subscribePreviewEvents"];
+export const SILENT_STREAMS = [
+  "orchestration.subscribePromptSuggestion",
+  "provider.install.subscribe",
+  "subscribePreviewEvents",
+  // The client telling the server its theme for HTML previews: a stream of `true`, nothing to show.
+  "subscribeHtmlPreviewTheme",
+];
 
 /** Calls T3 Code makes on its own. While asleep they get their last answer from any epoch, or fail. */
 const BACKGROUND_PROBES = [
@@ -59,6 +65,7 @@ export function recordedStream(tag: string): Recording | null {
     case "pullRequests.subscribeLinkedThreadRefreshes":
       return "all";
     case "scheduledTasks.subscribe":
+    case "workflows.counts":
     case "subscribeProjectClones":
     case "subscribeDeviceState":
     case "subscribeDiscoveredLocalServers":
@@ -83,6 +90,7 @@ const RECORDED_UNARY = new Set([
   "server.getUsageSummary",
   "server.listAcpRegistryProviders",
   "peerLinks.list",
+  "peerLinks.names",
   "cloud.getRelayClientStatus",
   "orchestration.getTurnDiff",
   "orchestration.getFullThreadDiff",
@@ -110,7 +118,22 @@ const RECORDED_UNARY = new Set([
   "pullRequests.routing",
   "sourceControl.lookupRepository",
   "device.list",
+  // Newer than t3boat's list: reads T3 Code makes on its own as it connects or opens a chat.
+  "server.getProviderRuntimeModeLimits",
+  "mcpGateway.servers",
+  "mcpGateway.serverIcons",
+  "issues.summaries",
+  "issueTrackers.list",
+  "sourceControl.appAccess",
+  "pullRequests.filterOptions",
+  "tools.list",
+  "tools.agentMcpServers",
+  "workspace.layoutCommands",
+  "workspace.listFolders",
 ]);
+
+/** Reads T3 Code sends on its own that are newer than t3boat: last seen, else a wake. */
+const AUTO_READS = new Set(["server.getProviderRuntimeModeLimits", "mcpGateway.servers", "mcpGateway.serverIcons", "issues.summaries", "issueTrackers.list", "sourceControl.appAccess", "pullRequests.filterOptions", "tools.list", "tools.agentMcpServers", "workspace.layoutCommands", "workspace.listFolders"]);
 
 /** Unary reads whose last answer stays true while nothing changes on the machine, and the probes. */
 export const recordedUnary = (tag: string, payload: Payload) =>
@@ -150,6 +173,8 @@ export function servesLastSeen(tag: string, payload: Payload): boolean {
     isSideInfo(tag, payload) ||
     [
       "peerLinks.list",
+      // Sent on connect: the linked environments' names, to label linked threads.
+      "peerLinks.names",
       "orchestration.getThreadTitles",
       "orchestration.getArchivedShellSnapshot",
       "orchestration.getOlderSettledThreads",
@@ -157,7 +182,8 @@ export function servesLastSeen(tag: string, payload: Payload): boolean {
       "mcpApps.toolInfo",
       "mcpApps.readResource",
     ].includes(tag) ||
-    (tag === "review.getDiffPreview" && field(payload, "metadataOnly") === true)
+    (tag === "review.getDiffPreview" && field(payload, "metadataOnly") === true) ||
+    AUTO_READS.has(tag)
   );
 }
 

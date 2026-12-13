@@ -7,6 +7,7 @@ import type { MachineRuntime } from "./runtime.ts";
 import type { MachineRow } from "../store.ts";
 import { flagsQuery, plan, type ThreadFlags } from "./threads.ts";
 import { errorMessage, log } from "../../shared/log.ts";
+import { t3Call } from "../../shared/t3rpc.ts";
 
 const CAPTURE_BUDGET_MS = 12_000;
 const PARALLEL = 4;
@@ -60,9 +61,34 @@ export async function captureForSleep(m: MachineRuntime, row: MachineRow, manife
   };
   await Promise.all(Array.from({ length: PARALLEL }, worker));
   m.threads.sweep(keep);
+  await refreshProjectConfigs(m, upstream, timeLeft);
   m.cache.data.capture = { at: Date.now(), sequence: manifest.sequence, threads: manifest.threads, shell, flags };
   m.cache.prune();
   m.cache.flush();
   log("capture.done", { id: row.id, sequence: manifest.sequence, chats: stored, fetched, wanted: wanted.length, ms: CAPTURE_BUDGET_MS - (deadline - Date.now()) });
   return true;
+}
+
+/**
+ * T3 Code reads each project's t3.json on every chat open, and its editor saves over the file
+ * whatever it was shown, so a stale one must never be served: the recorded reads are read again
+ * at sleep, in the current epoch.
+ */
+async function refreshProjectConfigs(m: MachineRuntime, upstream: { url: string; token: string }, timeLeft: () => number) {
+  const keys = Object.keys(m.cache.data.unary).filter((key) => key.startsWith("projects.readFile ") && key.includes('"relativePath":"t3.json"'));
+  for (const key of keys) {
+    if (timeLeft() <= 500) break;
+    try {
+      const payload = JSON.parse(key.slice("projects.readFile ".length));
+      const value = await t3Call(upstream.url, upstream.token, "projects.readFile", payload, timeLeft());
+      const answer = m.cache.data.unary[key];
+      if (answer) {
+        answer.epoch = m.cache.data.epoch;
+        answer.value = value;
+      }
+    } catch (error) {
+      delete m.cache.data.unary[key];
+      log("capture.project_config_failed", { id: m.id, error: errorMessage(error) });
+    }
+  }
 }
