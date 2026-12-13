@@ -1,0 +1,25 @@
+# Rendered by `make install-unit` from .env; do not edit the installed copy by hand.
+[Unit]
+Description=tender: sleep-aware T3 Code machines on boat.dev
+Requires=docker.service
+After=network-online.target docker.service @AFTER@
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@USER@
+SupplementaryGroups=docker
+WorkingDirectory=@DIR@
+ExecStartPre=/usr/bin/bash @DIR@/deploy/wait-network.sh @BIND_IP@
+ExecStart=/usr/bin/docker compose up --detach --no-build --force-recreate --wait --wait-timeout 120
+ExecStartPost=/usr/bin/curl --fail --silent --show-error --connect-timeout 3 --max-time 10 --noproxy * --output /dev/null http://@BIND_IP@:@API_PORT@/healthz
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=200
+TimeoutStopSec=40
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

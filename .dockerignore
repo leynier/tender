@@ -1,0 +1,6 @@
+node_modules
+dist
+.git
+vendor/t3code
+.env
+secrets

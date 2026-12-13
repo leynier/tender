@@ -1,0 +1,27 @@
+name: tender
+services:
+  tender:
+    build:
+      context: .
+      args:
+        TENDER_COMMIT: ${TENDER_COMMIT:-unknown}
+    image: tender:${TENDER_IMAGE_TAG:-local}
+    container_name: tender
+    restart: unless-stopped
+    init: false
+    env_file: .env
+    environment:
+      TENDER_LISTEN_HOST: 0.0.0.0
+    ports:
+      - "${TENDER_BIND_IP:?set TENDER_BIND_IP in .env}:${TENDER_API_PORT:-47790}:${TENDER_API_PORT:-47790}"
+      - "${TENDER_BIND_IP}:${TENDER_PROXY_PORTS:-47800-47819}:${TENDER_PROXY_PORTS:-47800-47819}"
+    volumes:
+      - tender_state:/var/lib/tender
+      - ${TENDER_SECRETS_HOST_DIR:?set TENDER_SECRETS_HOST_DIR in .env}:/run/secrets/tender:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  tender_state:

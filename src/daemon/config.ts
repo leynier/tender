@@ -1,0 +1,75 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Everything the daemon reads from its environment. Secrets are files, never variables. */
+export interface Config {
+  /** Address the API and the proxies listen on inside the container. */
+  listenHost: string;
+  apiPort: number;
+  /** Ports handed to machine proxies, one each. */
+  proxyPorts: { first: number; last: number };
+  /** Host clients use to reach the proxies and the API (the NetBird address or name). */
+  publicHost: string;
+  /** ccs-remote as machines reach it over NetBird, without a trailing slash or /v1. */
+  ccsUrl: string;
+  netbirdManagementUrl: string;
+  /** The mini PC's own T3 server, for links and "Add project". Empty disables both. */
+  hubT3Url: string;
+  dataDir: string;
+  secretsDir: string;
+  boatApiUrl: string;
+  /** Idle time before a machine sleeps. */
+  sleepAfterSecs: number;
+  defaultSize: string;
+}
+
+const int = (name: string, fallback: number) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
+  return value;
+};
+
+const range = (name: string, fallback: string) => {
+  const raw = process.env[name] || fallback;
+  const match = raw.match(/^(\d+)-(\d+)$/);
+  if (!match) throw new Error(`${name} must look like 47800-47819`);
+  const first = Number(match[1]);
+  const last = Number(match[2]);
+  if (first > last) throw new Error(`${name}: first port above last`);
+  return { first, last };
+};
+
+export function loadConfig(): Config {
+  const publicHost = process.env.TENDER_PUBLIC_HOST ?? "";
+  if (!publicHost) throw new Error("TENDER_PUBLIC_HOST is required");
+  return {
+    listenHost: process.env.TENDER_LISTEN_HOST || "0.0.0.0",
+    apiPort: int("TENDER_API_PORT", 47790),
+    proxyPorts: range("TENDER_PROXY_PORTS", "47800-47819"),
+    publicHost,
+    ccsUrl: (process.env.TENDER_CCS_URL ?? "").replace(/\/+$/, ""),
+    netbirdManagementUrl: process.env.TENDER_NETBIRD_MANAGEMENT_URL ?? "",
+    hubT3Url: (process.env.TENDER_HUB_T3_URL ?? "").replace(/\/+$/, ""),
+    dataDir: process.env.TENDER_DATA_DIR || "/var/lib/tender",
+    secretsDir: process.env.TENDER_SECRETS_DIR || "/run/secrets/tender",
+    boatApiUrl: (process.env.TENDER_BOAT_API_URL || "https://boat.dev/api/v1").replace(/\/+$/, ""),
+    sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
+    defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
+  };
+}
+
+/** Reads one secret file; `undefined` when it is absent and optional. */
+export function readSecret(config: Config, name: string, required: true): string;
+export function readSecret(config: Config, name: string, required?: false): string | undefined;
+export function readSecret(config: Config, name: string, required = false): string | undefined {
+  const path = join(config.secretsDir, name);
+  if (!existsSync(path)) {
+    if (required) throw new Error(`missing secret ${name} in ${config.secretsDir}`);
+    return undefined;
+  }
+  const value = readFileSync(path, "utf8").trim();
+  if (!value && required) throw new Error(`secret ${name} is empty`);
+  return value || undefined;
+}
