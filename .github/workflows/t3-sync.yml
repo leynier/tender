@@ -1,0 +1,93 @@
+# Daily: moves vendor/t3code to T3 Code's latest nightly on the fixed branch `t3-sync` and keeps
+# exactly one pull request for it open, updated in place while it is not merged. Deploying stays
+# manual: merge, then `make deploy` on the host.
+name: t3-sync
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: t3-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - name: Find the latest nightly
+        id: tag
+        run: |
+          latest=$(gh release list -R pingdotgg/t3code --limit 30 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | contains("nightly"))] | sort_by(.publishedAt) | last | .tagName')
+          git -C vendor/t3code fetch --depth 1 origin "+refs/tags/*:refs/tags/*" --no-recurse-submodules || true
+          current=$(git -C vendor/t3code describe --tags --exact-match 2>/dev/null || echo none)
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "pinned $current, latest $latest"
+      - name: Move the submodule
+        if: steps.tag.outputs.latest != steps.tag.outputs.current
+        run: |
+          git -C vendor/t3code fetch --depth 1 origin tag "${{ steps.tag.outputs.latest }}" --no-recurse-submodules
+          git -C vendor/t3code checkout -q "${{ steps.tag.outputs.latest }}"
+      - uses: pnpm/action-setup@v4
+        if: steps.tag.outputs.latest != steps.tag.outputs.current
+      - uses: actions/setup-node@v4
+        if: steps.tag.outputs.latest != steps.tag.outputs.current
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Regenerate and check
+        if: steps.tag.outputs.latest != steps.tag.outputs.current
+        id: check
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/gen-rpc.mjs
+          unreviewed=$(node --no-warnings scripts/unreviewed-rpcs.mjs)
+          set +e
+          pnpm typecheck > typecheck.log 2>&1; typecheck=$?
+          pnpm test > test.log 2>&1; tests=$?
+          set -e
+          {
+            echo "typecheck=$([ $typecheck = 0 ] && echo passed || echo failed)"
+            echo "tests=$([ $tests = 0 ] && echo passed || echo failed)"
+            echo "unreviewed<<EOF"; echo "$unreviewed"; echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Push t3-sync and open or update its pull request
+        if: steps.tag.outputs.latest != steps.tag.outputs.current
+        run: |
+          tag="${{ steps.tag.outputs.latest }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B t3-sync
+          git add vendor/t3code src/policies/generated
+          git commit -m "chore: move t3 code to ${tag#v}"
+          git push --force origin t3-sync
+          body=$(cat <<BODY
+          Moves vendor/t3code to \`$tag\` (from \`${{ steps.tag.outputs.current }}\`).
+
+          - Typecheck: **${{ steps.check.outputs.typecheck }}**
+          - Tests: **${{ steps.check.outputs.tests }}**
+
+          RPCs nobody reviewed yet (classify each in \`src/policies/classify.ts\`, then add it to \`src/policies/reviewed.ts\`):
+
+          \`\`\`
+          ${{ steps.check.outputs.unreviewed }}
+          \`\`\`
+
+          Deploying stays manual: merge, then \`make deploy\` on the host. This pull request is updated in place by later runs while it is open.
+          BODY
+          )
+          pr=$(gh pr list --head t3-sync --state open --json number --jq '.[0].number')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --title "chore: move t3 code to ${tag#v}" --body "$body"
+          else
+            gh pr create --head t3-sync --base main --title "chore: move t3 code to ${tag#v}" --body "$body"
+          fi
