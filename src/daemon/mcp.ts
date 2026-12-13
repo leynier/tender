@@ -76,6 +76,12 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
       run: ({ machine }) => machines.wakes(machine),
     },
     {
+      name: "antigravity_sign_in",
+      description: "Sign a machine's Antigravity in with the user's Google account: call without code to get Google's link for the user, then with the code Google shows them.",
+      inputSchema: { type: "object", properties: { ...machineArg, code: { type: "string" } }, required: ["machine"] },
+      run: ({ machine, code }) => machines.antigravitySignIn(machine, code),
+    },
+    {
       name: "list_hub_projects",
       description: "Projects on the hub T3 (this computer) that add_project can copy to a machine: the ones with a git remote.",
       inputSchema: { type: "object", properties: {} },

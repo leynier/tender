@@ -11,7 +11,8 @@
 #   MINT_UPSTREAM   1 to issue the proxy's long-lived T3 session (first provision only)
 #   CCS_URL CCS_TOKEN               ccs-remote for Claude and Codex (empty skips both)
 #   NETBIRD_URL NETBIRD_KEY         NetBird management and setup key (empty skips NetBird)
-#   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (non-secret)
+#   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (secret-safe: written 0600)
+#   ENABLE_COPILOT  1 to add Copilot (ACP registry) as a provider; it reads COPILOT_GITHUB_TOKEN
 # Prints one JSON line last: {"environmentId", "t3Version", "upstreamToken"?}.
 set -euo pipefail
 
@@ -38,10 +39,20 @@ fi
 # 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
 settings="$HOME/.t3/userdata/settings.json"
 before="$(cat "$settings" 2>/dev/null || true)"
-node -e '
+COPILOT="${ENABLE_COPILOT:-0}" OPENCODE="$([ -n "${CCS_URL:-}" ] && echo 1 || echo 0)" node -e '
   const fs = require("fs"), f = process.argv[1];
   const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
   s.linkedEnvironmentsEnabled = true;
+  // Providers beyond Claude and Codex, added once: a choice made later in T3 stays.
+  const instances = (s.providerInstances ??= {});
+  const add = (id, value) => { if (!instances[id]) instances[id] = value; };
+  if (process.env.OPENCODE === "1") add("opencode", { driver: "opencode", enabled: true });
+  add("antigravity", { driver: "antigravity", displayName: "Antigravity", enabled: true });
+  if (process.env.COPILOT === "1") add("acpRegistry_github_copilot", {
+    driver: "acpRegistry", displayName: "Copilot", enabled: true,
+    config: { agentId: "github-copilot-cli", distribution: "auto",
+      registryIconUrl: "https://cdn.agentclientprotocol.com/registry/v1/latest/github-copilot-cli.svg" },
+  });
   fs.writeFileSync(f, JSON.stringify(s, null, 2));
 ' "$settings"
 [ "$before" = "$(cat "$settings")" ] || restart_t3=1
@@ -60,6 +71,8 @@ env_file="$dir/t3.env"
     printf 'ANTHROPIC_BASE_URL=%s\n' "$CCS_URL"
     printf 'ANTHROPIC_AUTH_TOKEN=%s\n' "$CCS_TOKEN"
     printf 'CCS_REMOTE_API_KEY=%s\n' "$CCS_TOKEN"
+    # OpenCode merges this file over boat's own config: Claude and GPT models through ccs-remote.
+    printf 'OPENCODE_CONFIG=%s\n' "$dir/opencode.json"
   fi
   [ -z "${MACHINE_ENV:-}" ] || printf '%s\n' "$MACHINE_ENV"
 } >"$env_file.next"
@@ -69,6 +82,20 @@ if ! cmp -s "$env_file.next" "$env_file"; then
   restart_t3=1
 else
   rm -f "$env_file.next"
+fi
+if [ -n "${CCS_URL:-}" ]; then
+  cat >"$dir/opencode.json" <<JSON
+{
+  "\$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "anthropic": { "options": { "baseURL": "$CCS_URL/v1", "apiKey": "{env:CCS_REMOTE_API_KEY}" } },
+    "openai": { "options": { "baseURL": "$CCS_URL/v1", "apiKey": "{env:CCS_REMOTE_API_KEY}" } }
+  },
+  "mcp": {
+    "computer": { "type": "local", "command": ["true"], "enabled": false }
+  }
+}
+JSON
 fi
 dropin_body="[Service]
 EnvironmentFile=-$env_file"

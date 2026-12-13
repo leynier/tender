@@ -246,6 +246,19 @@ export class Machines extends EventEmitter<MachineEvents> {
     throw new HttpError(504, "T3 did not answer on the machine", "t3_timeout");
   }
 
+  /**
+   * Extra environment for T3 on every machine: TENDER_MACHINE_ENV (non-secret, `;`-separated),
+   * the `machine-env` secret (KEY=VALUE lines) and the GitHub token Copilot reads.
+   */
+  private machineEnv(): string {
+    const lines: string[] = [];
+    for (const part of process.env.TENDER_MACHINE_ENV?.split(";") ?? []) if (part.trim()) lines.push(part.trim());
+    for (const line of readSecret(this.config, "machine-env")?.split("\n") ?? []) if (/^[A-Z_][A-Z0-9_]*=/.test(line.trim())) lines.push(line.trim());
+    const copilot = readSecret(this.config, "copilot-token");
+    if (copilot) lines.push(`COPILOT_GITHUB_TOKEN=${copilot}`);
+    return lines.join("\n");
+  }
+
   /** Runs provision.sh on the machine. `t3Version: "-"` updates scripts only, leaving T3 running. */
   private async provision(row: MachineRow, opts: { mintUpstream: boolean; t3Version: string }) {
     if (!row.sandboxId) throw new Error("machine has no sandbox");
@@ -262,7 +275,8 @@ export class Machines extends EventEmitter<MachineEvents> {
       CCS_TOKEN: this.config.ccsUrl && ccsToken ? ccsToken : "",
       NETBIRD_URL: this.config.netbirdManagementUrl && netbirdKey ? this.config.netbirdManagementUrl : "",
       NETBIRD_KEY: this.config.netbirdManagementUrl && netbirdKey ? netbirdKey : "",
-      MACHINE_ENV: process.env.TENDER_MACHINE_ENV?.split(";").map((s) => s.trim()).filter(Boolean).join("\n") ?? "",
+      MACHINE_ENV: this.machineEnv(),
+      ENABLE_COPILOT: readSecret(this.config, "copilot-token") ? "1" : "0",
       WATCHDOG_B64: Buffer.from(this.assets.watchdogBundle).toString("base64"),
     };
     // Secrets travel in the script body, not in the command's recorded environment.
@@ -457,6 +471,22 @@ export class Machines extends EventEmitter<MachineEvents> {
 
   setCapture(row: MachineRow, sequence: number, confirmed: boolean) {
     this.update(row.id, { captureSequence: sequence, captureConfirmed: confirmed ? 1 : 0 });
+  }
+
+  /**
+   * Antigravity signs in with the user's own Google account, per machine: without `code` it starts
+   * the sign-in and returns Google's link; with the code Google shows, it completes it.
+   */
+  async antigravitySignIn(idOrName: string, code?: string): Promise<Record<string, unknown>> {
+    let row = this.get(idOrName);
+    if (row.state !== "running") row = await this.wake(row.id, "antigravity sign-in");
+    if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
+    if (code) return this.boat.antigravityComplete(row.sandboxId, code.trim());
+    const status = await this.boat.antigravityStatus(row.sandboxId);
+    if (status.signedIn) return { signedIn: true };
+    // The sign-in takes a person: keep the machine up for it (boat drops it after 10 minutes).
+    await this.watchdog(row)?.keepAwake(15).catch(() => {});
+    return this.boat.antigravityStart(row.sandboxId);
   }
 
   wakes(idOrName: string, limit = 50) {

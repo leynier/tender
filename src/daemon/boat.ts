@@ -202,6 +202,17 @@ export class Boat {
     await this.call("PUT", `/sandboxes/${encodeURIComponent(id)}/files?${params}`, { content, ...(mode ? { mode } : {}) });
   }
 
+  /** Antigravity's Google sign-in on a running sandbox: status, start (a Google link), complete (the code). */
+  antigravityStatus(id: string): Promise<{ installed: boolean; signedIn: boolean }> {
+    return this.call("GET", `/sandboxes/${encodeURIComponent(id)}/ai-sign-in/antigravity`);
+  }
+  antigravityStart(id: string): Promise<Record<string, unknown>> {
+    return this.call("POST", `/sandboxes/${encodeURIComponent(id)}/ai-sign-in/antigravity`, {});
+  }
+  antigravityComplete(id: string, code: string): Promise<Record<string, unknown>> {
+    return this.call("POST", `/sandboxes/${encodeURIComponent(id)}/ai-sign-in/antigravity/complete`, { code });
+  }
+
   async limits(): Promise<Record<string, unknown>> {
     return this.call("GET", "/limits");
   }

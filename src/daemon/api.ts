@@ -76,6 +76,11 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     return { revoked };
   });
 
+  router.add("POST", "/machines/:id/signin/antigravity", async ({ params, req }) => {
+    const body = await readJson<{ code?: string }>(req);
+    return machines.antigravitySignIn(params.id!, body.code);
+  });
+
   router.add("GET", "/hub/projects", async () => ({ projects: await hub.projects() }));
 
   router.add("POST", "/machines/:id/projects", async ({ params, req }) => {

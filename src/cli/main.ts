@@ -24,6 +24,8 @@ Usage: tender <command> [args]
   revoke <machine> <client>       Revoke a paired client by the id 'clients' shows
   add-project <machine> <project> Copy a project (and its .env files) from the hub T3
   projects                        Projects on the hub T3 that add-project can copy
+  signin <machine> antigravity [--code CODE]
+                                  Sign Antigravity in with your Google account (link, then code)
   reprovision <machine>           Re-apply provisioning on a running machine
   rm <machine> --yes              Delete a machine and its sandbox
   status                          Daemon health
@@ -96,6 +98,7 @@ async function main() {
       off: { type: "boolean" },
       yes: { type: "boolean" },
       json: { type: "boolean" },
+      code: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -171,6 +174,15 @@ async function main() {
       const { projects } = await call("GET", "/hub/projects");
       if (values.json) return print(projects);
       table([["ID", "NAME", "REPOSITORY"], ...projects.map((p: Json) => [p.id, p.name, p.repository ?? "-"])]);
+      return;
+    }
+    case "signin": {
+      if (b !== "antigravity") throw new Error("only antigravity signs in through tender; Claude and Codex use ccs-remote");
+      const out = await call("POST", `/machines/${m(a)}/signin/antigravity`, values.code ? { code: values.code } : {});
+      if (values.json || values.code) return print(out);
+      if (out.signedIn) return console.log(`${a}: Antigravity is already signed in.`);
+      const link = out.url ?? out.link ?? out.signInUrl ?? out.authUrl;
+      console.log(`Open this link, sign in with Google, then run:\n  tender signin ${a} antigravity --code <code>\n\n${link ?? JSON.stringify(out, null, 2)}`);
       return;
     }
     case "reprovision":
