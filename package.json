@@ -24,6 +24,6 @@
     "effect": "4.2.0",
     "esbuild": "0.27.0",
     "typescript": "5.9.3",
-    "vitest": "4.0.15"
+    "vitest": "4.1.11"
   }
 }
