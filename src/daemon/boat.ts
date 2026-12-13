@@ -2,6 +2,8 @@ import { HttpError } from "../shared/http.ts";
 
 export type BoatSize = "small" | "default" | "large" | "xlarge";
 export const BOAT_SIZES: readonly BoatSize[] = ["small", "default", "large", "xlarge"];
+/** The longest lifetime a free-trial sandbox may have. */
+export const TRIAL_TTL_SECS = 2 * 60 * 60;
 
 export interface Sandbox {
   id: string;
@@ -55,8 +57,13 @@ export class Boat {
     this.baseUrl = baseUrl;
   }
 
-  private async call<T>(method: string, path: string, body?: unknown, opts: { timeoutMs?: number; idempotencyKey?: string } = {}): Promise<T> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.apiKey}` };
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    opts: { timeoutMs?: number; idempotencyKey?: string; headers?: Record<string, string> } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = { authorization: `Bearer ${this.apiKey}`, ...opts.headers };
     if (body !== undefined) headers["content-type"] = "application/json";
     if (opts.idempotencyKey) headers["idempotency-key"] = opts.idempotencyKey;
     let res: Response;
@@ -103,19 +110,47 @@ export class Boat {
     return (await this.call<{ sandbox: Sandbox }>("GET", `/sandboxes/${encodeURIComponent(id)}`)).sandbox;
   }
 
-  /** Creates a sandbox with auto-stop off: the machine's watchdog decides when it sleeps. */
+  private trialCheckedAt = 0;
+  private trial = false;
+
+  /**
+   * A free trial refuses sandboxes without auto-stop: there machines run with the trial's longest
+   * lifetime, which tender pushes back while they run. Checked at most hourly.
+   */
+  async isTrial(): Promise<boolean> {
+    if (Date.now() - this.trialCheckedAt < 60 * 60_000) return this.trial;
+    try {
+      const limits = await this.call<{ accessTier?: string }>("GET", "/limits");
+      this.trial = limits.accessTier === "trial";
+      this.trialCheckedAt = Date.now();
+    } catch {
+      // Unknown: keep the last answer.
+    }
+    return this.trial;
+  }
+
+  /** Auto-stop off, or the trial's longest lifetime: the machine's watchdog decides when it sleeps. */
+  private async lifetime(): Promise<number | null> {
+    return (await this.isTrial()) ? TRIAL_TTL_SECS : null;
+  }
+
   async create(opts: { name: string; size: BoatSize; labels?: Record<string, string>; idempotencyKey: string }): Promise<Sandbox> {
     const res = await this.call<{ sandbox: Sandbox }>(
       "POST",
       "/sandboxes",
-      { name: opts.name, type: opts.size, ttlSeconds: null, labels: opts.labels ?? {} },
+      { name: opts.name, type: opts.size, ttlSeconds: await this.lifetime(), labels: opts.labels ?? {} },
       { idempotencyKey: opts.idempotencyKey, timeoutMs: 120_000 },
     );
     return res.sandbox;
   }
 
+  /** Resets a trial sandbox's lifetime to the longest. */
+  async extend(id: string): Promise<void> {
+    await this.call("PATCH", `/sandboxes/${encodeURIComponent(id)}`, { ttlSeconds: TRIAL_TTL_SECS });
+  }
+
   async resume(id: string, opts: { size?: BoatSize } = {}): Promise<Sandbox | null> {
-    const body: Record<string, unknown> = { ttlSeconds: null };
+    const body: Record<string, unknown> = { ttlSeconds: await this.lifetime() };
     if (opts.size) body.type = opts.size;
     const res = await this.call<{ sandbox?: Sandbox | null }>("POST", `/sandboxes/${encodeURIComponent(id)}/resume`, body, {
       timeoutMs: 180_000,
@@ -129,7 +164,11 @@ export class Boat {
 
   async delete(id: string): Promise<void> {
     try {
-      await this.call("DELETE", `/sandboxes/${encodeURIComponent(id)}`, undefined, { timeoutMs: 120_000 });
+      // boat asks for the exact id again before it deletes anything.
+      await this.call("DELETE", `/sandboxes/${encodeURIComponent(id)}`, undefined, {
+        timeoutMs: 120_000,
+        headers: { "x-ascii-confirm-delete": id },
+      });
     } catch (error) {
       if (error instanceof BoatError && error.boatStatus === 404) return;
       throw error;

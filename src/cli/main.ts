@@ -1,1 +1,193 @@
-console.log("tender cli: coming in F1");
+// tender CLI: a thin client of the daemon's API. Works inside the container
+// (`docker compose exec tender tender ls`) and from any machine that reaches the API.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+type Json = any;
+
+const HELP = `tender: sleep-aware T3 Code machines on boat.dev
+
+Usage: tender <command> [args]
+
+  ls                              List machines
+  new <name> [--size default]     Create a machine (about a minute) and print its pairing link
+  pair <machine>                  Print a one-time pairing link (15 minutes)
+  wake <machine>                  Wake a sleeping machine
+  sleep <machine> [--force]       Sleep now (refused while an agent works, unless --force)
+  keep-awake <machine> [--hours N | --off]
+                                  Keep a machine awake (no --hours: until it stops)
+  resize <machine> <size>         small, default, large or xlarge
+  wakes <machine>                 What woke a machine, most recent first
+  clients <machine>               Paired T3 Code clients
+  revoke <machine> <client>       Revoke a paired client by the id 'clients' shows
+  add-project <machine> <project> Copy a project (and its .env files) from the hub T3
+  projects                        Projects on the hub T3 that add-project can copy
+  reprovision <machine>           Re-apply provisioning on a running machine
+  rm <machine> --yes              Delete a machine and its sandbox
+  status                          Daemon health
+
+Environment: TENDER_API (default http://127.0.0.1:47790), TENDER_TOKEN or TENDER_TOKEN_FILE.`;
+
+function token(): string {
+  if (process.env.TENDER_TOKEN) return process.env.TENDER_TOKEN.trim();
+  const candidates = [process.env.TENDER_TOKEN_FILE, "/run/secrets/tender/api-token", join(homedir(), ".config/tender/token")].filter(Boolean) as string[];
+  for (const file of candidates) if (existsSync(file)) return readFileSync(file, "utf8").trim();
+  throw new Error("no API token: set TENDER_TOKEN or TENDER_TOKEN_FILE");
+}
+
+const api = (process.env.TENDER_API || `http://127.0.0.1:${process.env.TENDER_API_PORT || 47790}`).replace(/\/+$/, "");
+
+async function call(method: string, path: string, body?: unknown, auth = true): Promise<Json> {
+  const res = await fetch(`${api}${path}`, {
+    method,
+    headers: { ...(auth ? { authorization: `Bearer ${token()}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(15 * 60_000),
+  });
+  const text = await res.text();
+  let json: Json = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { message: text };
+  }
+  if (!res.ok) throw new Error(json.message ?? json.error ?? `HTTP ${res.status}`);
+  return json;
+}
+
+const ago = (iso: string | null) => {
+  if (!iso) return "-";
+  const secs = Math.round((Date.now() - Date.parse(iso)) / 1000);
+  if (secs < 90) return `${secs}s ago`;
+  if (secs < 5400) return `${Math.round(secs / 60)}m ago`;
+  if (secs < 129600) return `${Math.round(secs / 3600)}h ago`;
+  return `${Math.round(secs / 86400)}d ago`;
+};
+
+function table(rows: string[][]) {
+  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)));
+  for (const r of rows) console.log(r.map((c, i) => c.padEnd(widths[i]!)).join("  ").trimEnd());
+}
+
+function printPairing(p: Json) {
+  console.log(`Pairing URL (one use, until ${p.expiresAt}):\n  ${p.pairingUrl}`);
+  console.log(`App link:\n  ${p.appLink}`);
+  console.log("Paste the URL in T3 Code: Settings → Connections → Add environment.");
+}
+
+function describeWatchdog(w: Json): string {
+  if (!w) return "";
+  if (w.phase !== "active") return w.phase;
+  if (w.workingThreads + w.workingSubagents > 0) return `working (${w.workingThreads + w.workingSubagents})`;
+  if (w.keepAwakeForever) return "kept awake";
+  if (w.keepAwakeSecs > 0) return `kept awake ${Math.ceil(w.keepAwakeSecs / 60)}m`;
+  return `idle ${w.idleSecs}s/${w.sleepAfterSecs}s`;
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      size: { type: "string" },
+      force: { type: "boolean" },
+      hours: { type: "string" },
+      off: { type: "boolean" },
+      yes: { type: "boolean" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  const [command, a, b] = positionals;
+  const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
+  if (!command || values.help || command === "help") return console.log(HELP);
+  const need = (v: string | undefined, what: string) => {
+    if (!v) throw new Error(`missing ${what}; see tender --help`);
+    return v;
+  };
+  const m = (v: string | undefined) => encodeURIComponent(need(v, "machine"));
+
+  switch (command) {
+    case "ls": {
+      const { machines } = await call("GET", "/machines");
+      if (values.json) return print(machines);
+      if (machines.length === 0) return console.log("No machines. Create one with: tender new <name>");
+      table([
+        ["NAME", "STATE", "SIZE", "ACTIVITY", "PROXY", "LAST WAKE", "NEXT DUE"],
+        ...machines.map((x: Json) => [x.name, x.state, x.size, describeWatchdog(x.watchdog), x.proxyUrl, ago(x.lastWakeAt), x.nextDueAt ?? "-"]),
+      ]);
+      return;
+    }
+    case "new": {
+      console.error(`Creating ${need(a, "name")} (about a minute)...`);
+      const out = await call("POST", "/machines", { name: a, size: values.size });
+      if (values.json) return print(out);
+      console.log(`Created ${out.machine.name} (${out.machine.size}), T3 ${out.machine.t3Version}.`);
+      return printPairing(out.pairing);
+    }
+    case "pair":
+      return values.json ? print(await call("POST", `/machines/${m(a)}/pairing`)) : printPairing(await call("POST", `/machines/${m(a)}/pairing`));
+    case "wake": {
+      console.error(`Waking ${a}...`);
+      const out = await call("POST", `/machines/${m(a)}/wake`);
+      return values.json ? print(out) : console.log(`${out.name} is ${out.state}.`);
+    }
+    case "sleep": {
+      const out = await call("POST", `/machines/${m(a)}/sleep`, { force: values.force === true });
+      return values.json ? print(out) : console.log(out.forced ? `${a} is stopping.` : `${a} is draining; it sleeps within a minute.`);
+    }
+    case "keep-awake": {
+      const body = values.off ? { minutes: 0 } : values.hours ? { hours: Number(values.hours) } : { minutes: null };
+      const out = await call("POST", `/machines/${m(a)}/keep-awake`, body);
+      return values.json ? print(out) : console.log(values.off ? `${a}: keep-awake off.` : `${a}: ${describeWatchdog(out)}.`);
+    }
+    case "resize": {
+      console.error(`Resizing ${a} to ${need(b, "size")}...`);
+      const out = await call("POST", `/machines/${m(a)}/resize`, { size: b });
+      return values.json ? print(out) : console.log(`${out.name} is ${out.size}, ${out.state}.`);
+    }
+    case "wakes": {
+      const { wakes } = await call("GET", `/machines/${m(a)}/wakes`);
+      if (values.json) return print(wakes);
+      if (wakes.length === 0) return console.log("No wakes yet.");
+      table([["WHEN", "REASON", "OK", "MS"], ...wakes.map((w: Json) => [ago(w.at), w.reason, w.ok === null ? "…" : w.ok ? "yes" : "no", String(w.durationMs ?? "-")])]);
+      return;
+    }
+    case "clients": {
+      const out = await call("GET", `/machines/${m(a)}/clients`);
+      if (values.json) return print(out);
+      console.log(`${out.connected} connected now.`);
+      if (out.clients.length) table([["ID", "LABEL", "PAIRED", "LAST USED"], ...out.clients.map((c: Json) => [c.id, c.label, ago(c.createdAt), ago(c.lastUsedAt)])]);
+      return;
+    }
+    case "revoke":
+      return print(await call("DELETE", `/machines/${m(a)}/clients/${encodeURIComponent(need(b, "client"))}`));
+    case "add-project": {
+      const out = await call("POST", `/machines/${m(a)}/projects`, { project: need(b, "project") });
+      return values.json ? print(out) : console.log(`Cloning ${out.project} on ${a}: follow it in T3 Code.`);
+    }
+    case "projects": {
+      const { projects } = await call("GET", "/hub/projects");
+      if (values.json) return print(projects);
+      table([["ID", "NAME", "REPOSITORY"], ...projects.map((p: Json) => [p.id, p.name, p.repository ?? "-"])]);
+      return;
+    }
+    case "reprovision":
+      return print(await call("POST", `/machines/${m(a)}/reprovision`));
+    case "rm": {
+      if (!values.yes) throw new Error(`deleting ${a} removes its disk and chats for good; pass --yes`);
+      await call("DELETE", `/machines/${m(a)}`);
+      return console.log(`Deleted ${a}.`);
+    }
+    case "status":
+      return print(await call("GET", "/healthz", undefined, false));
+    default:
+      throw new Error(`unknown command ${command}; see tender --help`);
+  }
+}
+
+main().catch((error) => {
+  console.error(`tender: ${error instanceof Error ? error.message : error}`);
+  process.exit(1);
+});

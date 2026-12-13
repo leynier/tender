@@ -1,0 +1,345 @@
+// One HTTP and WebSocket server per machine, at the root path T3 Code requires. Towards T3 Code it
+// is its own auth server; towards the machine it uses the machine's long-lived bearer token.
+
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { Duplex } from "node:stream";
+import WebSocket, { WebSocketServer } from "ws";
+import type { ProxyAuth } from "./auth.ts";
+import { CLIENT_TOKEN_TTL_SECS } from "./auth.ts";
+import type { MachineRuntime } from "./runtime.ts";
+import { Session } from "./session.ts";
+import { flagsFromQuery } from "./threads.ts";
+import { readBody, sendJson } from "../../shared/http.ts";
+import { errorMessage, log } from "../../shared/log.ts";
+
+type Json = any;
+
+const CORS_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "authorization, b3, traceparent, content-type, dpop, x-t3-orchestration-protocol",
+  "access-control-max-age": "600",
+};
+/** Capabilities that would make clients pair with DPoP keys the proxy does not verify. */
+const STRIPPED_CAPABILITIES = ["sessionKeyPairing", "accessTokenRenewal"];
+const HOP_HEADERS = new Set(["host", "connection", "keep-alive", "upgrade", "proxy-connection", "transfer-encoding", "te", "trailer"]);
+
+export class MachineProxy {
+  readonly server: Server;
+  private readonly m: MachineRuntime;
+  private readonly auth: ProxyAuth;
+  private readonly wss = new WebSocketServer({ noServer: true, perMessageDeflate: true });
+  private readonly sessions = new Set<Session>();
+  readonly port: number;
+
+  constructor(machine: MachineRuntime, auth: ProxyAuth, port: number) {
+    this.m = machine;
+    this.auth = auth;
+    this.port = port;
+    this.server = createServer((req, res) => {
+      this.handle(req, res).catch((error) => {
+        log("proxy.http_error", { id: this.m.id, path: req.url, error: errorMessage(error) });
+        if (!res.headersSent) sendJson(res, 502, { error: "proxy_error", message: errorMessage(error) }, CORS_HEADERS);
+        else res.destroy();
+      });
+    });
+    this.server.on("upgrade", (req, socket, head) => {
+      this.upgrade(req, socket, head).catch((error) => {
+        log("proxy.upgrade_error", { id: this.m.id, path: req.url, error: errorMessage(error) });
+        socket.destroy();
+      });
+    });
+  }
+
+  listen(host: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(this.port, host, () => {
+        this.server.off("error", reject);
+        resolve();
+      });
+    });
+  }
+
+  close() {
+    for (const client of this.wss.clients) client.close(1012, "proxy stopping");
+    this.server.close();
+    this.server.closeAllConnections();
+  }
+
+  clientCount() {
+    return this.sessions.size;
+  }
+
+  private clientToken(req: IncomingMessage): string | undefined {
+    const header = req.headers.authorization;
+    const match = header?.match(/^(?:Bearer|DPoP)\s+(.+)$/i);
+    return match?.[1]?.trim();
+  }
+
+  private authorized(req: IncomingMessage) {
+    return this.auth.checkToken(this.m.id, this.clientToken(req));
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? "/", "http://proxy");
+    const path = url.pathname;
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, CORS_HEADERS);
+      res.end();
+      return;
+    }
+    if (path === "/.well-known/t3/environment" && req.method === "GET") return this.descriptor(res);
+    if (path === "/oauth/token" && req.method === "POST") return this.token(req, res);
+    if (path === "/pair" || path === "/") {
+      // The pairing URL's page: the T3 Code app reads the fragment itself.
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8", ...CORS_HEADERS });
+      res.end("tender proxy for a T3 Code machine. Add this address in T3 Code: Settings → Connections.\n");
+      return;
+    }
+    if (path === "/api/auth/session" && req.method === "GET") return this.session(req, res);
+    const ticketUse = path.match(/^\/api\/auth\/websocket-ticket(?:\/(rpc|media))?$/);
+    if (ticketUse && req.method === "POST") {
+      if (!this.authorized(req)) return sendJson(res, 401, { error: "unauthorized" }, CORS_HEADERS);
+      const use = (ticketUse[1] as "rpc" | "media" | undefined) ?? "any";
+      return sendJson(res, 200, this.auth.mintTicket(this.m.id, use), CORS_HEADERS);
+    }
+    if (path === "/api/observability/v1/traces") {
+      await readBody(req, 50_000_000).catch(() => {});
+      res.writeHead(200, CORS_HEADERS);
+      res.end();
+      return;
+    }
+
+    // Asset and attachment URLs carry their own token; MCP carries upstream-issued tokens.
+    const ownToken = /^\/api\/(assets|attachments\/upload)\//.test(path);
+    const mcp = path === "/mcp" || path.startsWith("/oauth/mcp/") || path.startsWith("/.well-known/oauth-");
+    const mediaTicket = url.searchParams.get("wsTicket");
+    const allowed =
+      ownToken || mcp || this.authorized(req) || (mediaTicket !== null && this.auth.checkTicket(this.m.id, mediaTicket, "media"));
+    if (!allowed) return sendJson(res, 401, { error: "unauthorized" }, CORS_HEADERS);
+
+    const asleep = this.m.power() !== "running";
+    if (asleep) {
+      // Live streams never wake a machine: T3 Code retries them on its own.
+      if (/^\/api\/(device-hub|preview-stream)\//.test(path)) return sendJson(res, 503, { error: "machine_asleep" }, CORS_HEADERS);
+      if (path.startsWith("/api/assets/")) return sendJson(res, 503, { error: "machine_asleep" }, CORS_HEADERS);
+      if (path === "/api/orchestration/shell" && req.method === "GET") {
+        const capture = this.m.freshCapture();
+        if (capture) return sendJson(res, 200, capture.shell, CORS_HEADERS);
+      }
+      const bounded = path.match(/^\/api\/orchestration\/threads\/([^/]+)\/bounded$/);
+      if (bounded && req.method === "GET") {
+        const capture = this.m.freshCapture();
+        const body = capture ? this.m.storedThread(capture, decodeURIComponent(bounded[1]!), flagsFromQuery(url.searchParams)) : null;
+        if (body) {
+          res.writeHead(200, { "content-type": "application/json", ...CORS_HEADERS });
+          res.end(body);
+          return;
+        }
+      }
+      if (path === "/api/voice/status" && req.method === "GET" && this.m.cache.data.voiceStatus) {
+        return sendJson(res, 200, this.m.cache.data.voiceStatus, CORS_HEADERS);
+      }
+      await this.m.wakeForRequest(`${req.method} ${path}`);
+    }
+    if (path === "/api/voice/status" && req.method === "GET") return this.recordVoiceStatus(req, res, url);
+    return this.passthrough(req, res, url, { keepAuthorization: mcp || ownToken });
+  }
+
+  /** Reads the descriptor while the machine runs, so it can be served while it sleeps. */
+  async refreshDescriptor() {
+    const upstream = this.m.upstream();
+    if (!upstream || this.m.power() !== "running") return;
+    try {
+      const live = await fetch(`${upstream.url}/.well-known/t3/environment`, { signal: AbortSignal.timeout(5000) });
+      if (!live.ok) return;
+      const body = (await live.json()) as Json;
+      for (const cap of STRIPPED_CAPABILITIES) if (body?.capabilities) delete body.capabilities[cap];
+      this.m.cache.data.descriptor = body;
+      this.m.cache.save();
+    } catch {}
+  }
+
+  /** The descriptor, live when awake, cached otherwise: T3 Code checks it before every connect. */
+  private async descriptor(res: ServerResponse) {
+    await this.refreshDescriptor();
+    const cached = this.m.cache.data.descriptor;
+    // Never 404 while asleep: that blocks the client until a manual retry.
+    if (!cached) return sendJson(res, 503, { error: "descriptor_unavailable" }, CORS_HEADERS);
+    return sendJson(res, 200, cached, CORS_HEADERS);
+  }
+
+  /** Pairing: spends a one-time code and returns a long-lived proxy token. */
+  private async token(req: IncomingMessage, res: ServerResponse) {
+    const form = new URLSearchParams((await readBody(req, 64_000)).toString("utf8"));
+    const code = form.get("subject_token") ?? "";
+    const label = [form.get("client_label"), form.get("client_device_type"), form.get("client_os")].filter(Boolean).join(" · ") || "T3 Code";
+    const token = this.auth.redeemPairingCode(this.m.id, code, label);
+    if (!token) return sendJson(res, 400, { error: "invalid_grant", error_description: "pairing code invalid or expired" }, CORS_HEADERS);
+    log("proxy.paired", { id: this.m.id, label });
+    const scopes = this.m.cache.data.authSession?.scopes;
+    return sendJson(
+      res,
+      200,
+      {
+        access_token: token,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "Bearer",
+        expires_in: CLIENT_TOKEN_TTL_SECS,
+        scope: Array.isArray(scopes) && scopes.length ? scopes.join(" ") : "orchestration:read orchestration:operate",
+      },
+      CORS_HEADERS,
+    );
+  }
+
+  /** The proxy session's own state upstream, cached; never 401 for a sleeping machine. */
+  private async session(req: IncomingMessage, res: ServerResponse) {
+    await this.refreshAuthSession();
+    const cached = this.m.cache.data.authSession;
+    if (!this.authorized(req)) {
+      return sendJson(res, 200, { authenticated: false, auth: cached?.auth ?? { policy: "remote-reachable", bootstrapMethods: ["one-time-token"], sessionMethods: ["bearer-access-token"], sessionCookieName: "t3_session" } }, CORS_HEADERS);
+    }
+    if (!cached) return sendJson(res, 503, { error: "session_unavailable" }, CORS_HEADERS);
+    const expiresAt = new Date(Date.now() + CLIENT_TOKEN_TTL_SECS * 1000).toISOString();
+    return sendJson(res, 200, { ...cached, authenticated: true, expiresAt }, CORS_HEADERS);
+  }
+
+  async refreshAuthSession() {
+    const upstream = this.m.upstream();
+    if (!upstream || this.m.power() !== "running") return;
+    try {
+      const live = await fetch(`${upstream.url}/api/auth/session`, {
+        headers: { authorization: `Bearer ${upstream.token}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!live.ok) return;
+      const body = (await live.json()) as Json;
+      if (body?.authenticated) {
+        this.m.cache.data.authSession = body;
+        this.m.cache.save();
+      }
+    } catch {}
+  }
+
+  private async recordVoiceStatus(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const upstream = this.m.upstream();
+    if (!upstream) return sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
+    const live = await fetch(`${upstream.url}${url.pathname}${url.search}`, {
+      headers: { authorization: `Bearer ${upstream.token}`, "x-t3-orchestration-protocol": "2" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = await live.text();
+    if (live.ok) {
+      try {
+        this.m.cache.data.voiceStatus = JSON.parse(body);
+        this.m.cache.save();
+      } catch {}
+    }
+    res.writeHead(live.status, { "content-type": live.headers.get("content-type") ?? "application/json", ...CORS_HEADERS });
+    res.end(body);
+  }
+
+  /** Streams a request to the machine and its answer back, gzip and all. */
+  private passthrough(req: IncomingMessage, res: ServerResponse, url: URL, opts: { keepAuthorization: boolean }): Promise<void> {
+    const upstream = this.m.upstream();
+    if (!upstream) {
+      sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
+      return Promise.resolve();
+    }
+    const target = new URL(`${url.pathname}${url.search}`, upstream.url);
+    if (target.searchParams.has("wsTicket") && !opts.keepAuthorization) target.searchParams.delete("wsTicket");
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP_HEADERS.has(k)) headers[k] = v;
+    headers.host = target.host;
+    if (!opts.keepAuthorization) headers.authorization = `Bearer ${upstream.token}`;
+    delete headers.dpop;
+    if (headers.origin) headers.origin = target.origin;
+    return new Promise((resolve, reject) => {
+      const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+      const out = send(target, { method: req.method, headers }, (up) => {
+        const resHeaders: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(up.headers)) if (v !== undefined && !HOP_HEADERS.has(k)) resHeaders[k] = v;
+        Object.assign(resHeaders, CORS_HEADERS);
+        if (typeof resHeaders.location === "string" && resHeaders.location.startsWith(upstream.url)) {
+          resHeaders.location = resHeaders.location.slice(upstream.url.length) || "/";
+        }
+        res.writeHead(up.statusCode ?? 502, resHeaders);
+        up.pipe(res);
+        up.on("end", resolve);
+        up.on("error", reject);
+      });
+      out.on("error", reject);
+      req.pipe(out);
+    });
+  }
+
+  private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const url = new URL(req.url ?? "/", "http://proxy");
+    const path = url.pathname;
+    const reject = (status: number, extra: Record<string, string> = {}) => {
+      const lines = [`HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : status === 401 ? "Unauthorized" : "Service Unavailable"}`, "connection: close", "content-length: 0"];
+      for (const [k, v] of Object.entries(extra)) lines.push(`${k}: ${v}`);
+      socket.end(`${lines.join("\r\n")}\r\n\r\n`);
+    };
+    const ticket = url.searchParams.get("wsTicket");
+    if (path === "/ws") {
+      const ok = this.auth.checkTicket(this.m.id, ticket, "rpc") || this.authorized(req);
+      if (!ok) return reject(401);
+      if (url.searchParams.get("orchestrationProtocol") !== "2") return reject(426 as number);
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        const session = new Session(this.m, ws, url.searchParams, () => this.sessions.delete(session));
+        this.sessions.add(session);
+      });
+      return;
+    }
+    const mediaOk = (ticket !== null && this.auth.checkTicket(this.m.id, ticket, "media")) || this.authorized(req);
+    if (!mediaOk) return reject(401);
+    const asleep = this.m.power() !== "running";
+    if (path === "/api/preview/tunnel") {
+      // A sleeping machine refuses it as T3 refuses a port nothing listens on: true there.
+      if (asleep) return reject(403, { "x-t3-tunnel-port-refused": "1" });
+    } else if (/^\/api\/(device-hub|preview-stream)\//.test(path)) {
+      if (asleep) return reject(503);
+    } else if (asleep) {
+      // /ws/voice and anything T3 adds later: a person opened it.
+      await this.m.wakeForRequest(`WS ${path}`);
+    }
+    this.relaySocket(req, socket, head, url);
+  }
+
+  /** Relays a WebSocket (streams, tunnel, voice) frame for frame, close codes included. */
+  private relaySocket(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
+    const upstream = this.m.upstream();
+    if (!upstream) {
+      socket.destroy();
+      return;
+    }
+    const target = new URL(`${url.pathname}${url.search}`, upstream.url);
+    target.searchParams.delete("wsTicket");
+    target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+    const protocols = req.headers["sec-websocket-protocol"]?.split(",").map((s) => s.trim());
+    const up = new WebSocket(target, protocols, { headers: { authorization: `Bearer ${upstream.token}` }, handshakeTimeout: 15_000 });
+    up.once("unexpected-response", (_r, upRes) => {
+      const lines = [`HTTP/1.1 ${upRes.statusCode ?? 502} Upstream`, "connection: close", "content-length: 0"];
+      for (const h of ["x-t3-tunnel-port-refused", "x-t3-tunnel-disabled"]) {
+        const v = upRes.headers[h];
+        if (typeof v === "string") lines.push(`${h}: ${v}`);
+      }
+      socket.end(`${lines.join("\r\n")}\r\n\r\n`);
+    });
+    up.once("error", () => socket.destroy());
+    up.once("open", () => {
+      this.wss.handleUpgrade(req, socket, head, (down) => {
+        down.on("message", (data, isBinary) => up.readyState === WebSocket.OPEN && up.send(data, { binary: isBinary }));
+        up.on("message", (data, isBinary) => down.readyState === WebSocket.OPEN && down.send(data, { binary: isBinary }));
+        const closeCode = (code: number) => (code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1011);
+        down.on("close", (code, reason) => up.readyState <= WebSocket.OPEN && up.close(closeCode(code), reason));
+        up.on("close", (code, reason) => down.readyState <= WebSocket.OPEN && down.close(closeCode(code), reason));
+        down.on("error", () => up.terminate());
+        up.on("error", () => down.terminate());
+      });
+    });
+  }
+}

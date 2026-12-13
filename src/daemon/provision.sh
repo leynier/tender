@@ -1,2 +1,182 @@
 #!/usr/bin/env bash
-echo "provision: coming in F1"
+# Runs on a boat sandbox as `user`, sent over boat's command API. Idempotent: it creates a machine,
+# re-applies settings on wake, and upgrades T3. Adapted from t3boat's provision.sh (MIT, Pau Kraft).
+#
+# Inputs are environment variables set by tender; WATCHDOG_B64 carries the watchdog bundle.
+#   T3_VERSION      release to run, or "-" to leave T3 as it is (live script update)
+#   MACHINE_NAME    shown to other devices (T3 Connect, linked environments)
+#   SANDBOX_ID      the sandbox's own id, for the watchdog's `boat stop`
+#   WATCHDOG_SECRET bearer the daemon uses on the watchdog
+#   SLEEP_AFTER     idle seconds before the watchdog drains
+#   MINT_UPSTREAM   1 to issue the proxy's long-lived T3 session (first provision only)
+#   CCS_URL CCS_TOKEN               ccs-remote for Claude and Codex (empty skips both)
+#   NETBIRD_URL NETBIRD_KEY         NetBird management and setup key (empty skips NetBird)
+#   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (non-secret)
+# Prints one JSON line last: {"environmentId", "t3Version", "upstreamToken"?}.
+set -euo pipefail
+
+t3="$HOME/.local/bin/t3"
+dir="$HOME/.tender"
+units="$HOME/.config/systemd/user"
+dropin="$units/t3code.service.d"
+mkdir -p "$dir" "$units" "$dropin" "$HOME/.t3/userdata" "$HOME/.codex"
+chmod 700 "$dir"
+live=0
+[ "${T3_VERSION:--}" != - ] || live=1
+restart_t3=0
+
+# 1. T3, pinned. Restarted only when something it runs on changed: a restart drops every client.
+if [ "$live" = 0 ] && [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$T3_VERSION" ]; then
+  if ! curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION="$T3_VERSION" sh >"$dir/install.log" 2>&1; then
+    echo "T3 install failed" >&2
+    tail -n 40 "$dir/install.log" >&2
+    exit 1
+  fi
+  restart_t3=1
+fi
+
+# 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
+settings="$HOME/.t3/userdata/settings.json"
+before="$(cat "$settings" 2>/dev/null || true)"
+node -e '
+  const fs = require("fs"), f = process.argv[1];
+  const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
+  s.linkedEnvironmentsEnabled = true;
+  fs.writeFileSync(f, JSON.stringify(s, null, 2));
+' "$settings"
+[ "$before" = "$(cat "$settings")" ] || restart_t3=1
+
+machine_info="PRETTY_HOSTNAME=$MACHINE_NAME"
+if [ "$(cat /etc/machine-info 2>/dev/null || true)" != "$machine_info" ]; then
+  echo "$machine_info" | sudo tee /etc/machine-info >/dev/null
+  restart_t3=1
+fi
+
+# 3. Provider credentials: ccs-remote for Claude and Codex, in T3's own service environment so
+# agents inherit them; nothing in shell profiles. Written only when changed.
+env_file="$dir/t3.env"
+{
+  if [ -n "${CCS_URL:-}" ] && [ -n "${CCS_TOKEN:-}" ]; then
+    printf 'ANTHROPIC_BASE_URL=%s\n' "$CCS_URL"
+    printf 'ANTHROPIC_AUTH_TOKEN=%s\n' "$CCS_TOKEN"
+    printf 'CCS_REMOTE_API_KEY=%s\n' "$CCS_TOKEN"
+  fi
+  [ -z "${MACHINE_ENV:-}" ] || printf '%s\n' "$MACHINE_ENV"
+} >"$env_file.next"
+chmod 600 "$env_file.next"
+if ! cmp -s "$env_file.next" "$env_file"; then
+  mv -f "$env_file.next" "$env_file"
+  restart_t3=1
+else
+  rm -f "$env_file.next"
+fi
+dropin_body="[Service]
+EnvironmentFile=-$env_file"
+if [ "$(cat "$dropin/tender.conf" 2>/dev/null || true)" != "$dropin_body" ]; then
+  printf '%s\n' "$dropin_body" >"$dropin/tender.conf"
+  restart_t3=1
+fi
+# 4. T3 as a user service that survives resumes (linger is on for `user`).
+if [ "$live" = 0 ]; then
+  "$t3" service install --allow-downgrade >/dev/null
+  systemctl --user daemon-reload
+  systemctl --user is-active --quiet t3code.service || restart_t3=1
+  [ "$restart_t3" = 0 ] || systemctl --user restart t3code.service
+fi
+ready=0
+for _ in $(seq 1 120); do
+  if curl -sf -o /dev/null http://127.0.0.1:3773/.well-known/t3/environment; then ready=1; break; fi
+  sleep 0.5
+done
+if [ "$ready" != 1 ]; then
+  echo "T3 server did not start" >&2
+  tail -n 40 "$HOME/.t3/userdata/logs/boot-service.log" >&2 || true
+  exit 1
+fi
+
+# 5. NetBird: an ephemeral peer, re-registered after every boot because NetBird removes ephemeral
+# peers that stay offline (asleep) for 10 minutes.
+if [ -n "${NETBIRD_URL:-}" ] && [ -n "${NETBIRD_KEY:-}" ]; then
+  if ! command -v netbird >/dev/null; then
+    curl -fsSL https://pkgs.netbird.io/install.sh | sudo sh >"$dir/netbird-install.log" 2>&1 || {
+      echo "NetBird install failed" >&2
+      tail -n 20 "$dir/netbird-install.log" >&2
+      exit 1
+    }
+  fi
+  sudo install -d -m 700 /etc/tender
+  printf '%s' "$NETBIRD_KEY" | sudo tee /etc/tender/netbird-setup-key >/dev/null
+  sudo chmod 600 /etc/tender/netbird-setup-key
+  nb_host="tender-$(printf '%s' "$MACHINE_NAME" | tr -c 'a-zA-Z0-9-' '-' | cut -c1-40)"
+  sudo tee /etc/systemd/system/tender-netbird.service >/dev/null <<UNIT
+[Unit]
+Description=tender: join NetBird after boot
+After=netbird.service network-online.target
+Wants=netbird.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/netbird up --management-url $NETBIRD_URL --setup-key-file /etc/tender/netbird-setup-key --hostname $nb_host
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl enable tender-netbird.service >/dev/null 2>&1
+  netbird status 2>/dev/null | grep -q '^Management: Connected' || sudo systemctl restart tender-netbird.service || true
+fi
+
+# 6. Watchdog: its own read-only T3 token, kept across upgrades.
+config="$dir/watchdog.json"
+watchdog_token="$(node -e 'try{process.stdout.write(require(process.argv[1]).t3Token||"")}catch{}' "$config")"
+if [ -z "$watchdog_token" ]; then
+  watchdog_token="$("$t3" auth session issue --token-only --ttl 3650d --label tender-watchdog --scope orchestration:read --scope access:read --scope terminal:read)"
+fi
+SECRET="$WATCHDOG_SECRET" TOKEN="$watchdog_token" SLEEP="$SLEEP_AFTER" SANDBOX="$SANDBOX_ID" CODEX="${CCS_URL:-}" node -e '
+  const e = process.env;
+  require("fs").writeFileSync(process.argv[1], JSON.stringify({
+    secret: e.SECRET, t3Token: e.TOKEN, sleepAfterSecs: Number(e.SLEEP), sandbox: e.SANDBOX,
+    codexBaseUrl: e.CODEX || null
+  }, null, 2), { mode: 0o600 });
+' "$config"
+printf '%s' "$WATCHDOG_B64" | base64 -d >"$dir/watchdog.mjs.next"
+chmod 600 "$dir/watchdog.mjs.next"
+restart_watchdog=0
+cmp -s "$dir/watchdog.mjs.next" "$dir/watchdog.mjs" || restart_watchdog=1
+mv -f "$dir/watchdog.mjs.next" "$dir/watchdog.mjs"
+# Codex's ccs-remote provider, in marked blocks beside boat's own (the watchdog keeps it there).
+node --no-warnings "$dir/watchdog.mjs" --apply-codex
+unit_body='[Unit]
+Description=tender watchdog: stops this sandbox when idle
+After=t3code.service
+
+[Service]
+ExecStart=/bin/bash -lc '"'"'exec node --no-warnings %h/.tender/watchdog.mjs'"'"'
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/.tender/watchdog.log
+StandardError=append:%h/.tender/watchdog.log
+
+[Install]
+WantedBy=default.target'
+if [ "$(cat "$units/tender-watchdog.service" 2>/dev/null || true)" != "$unit_body" ]; then
+  printf '%s\n' "$unit_body" >"$units/tender-watchdog.service"
+  restart_watchdog=1
+fi
+systemctl --user daemon-reload
+systemctl --user enable tender-watchdog.service >/dev/null 2>&1
+systemctl --user is-active --quiet tender-watchdog.service || restart_watchdog=1
+[ "$restart_watchdog" = 0 ] || systemctl --user restart tender-watchdog.service
+
+upstream_token=""
+if [ "${MINT_UPSTREAM:-0}" = 1 ]; then
+  upstream_token="$("$t3" auth session issue --token-only --ttl 3650d --label tender-proxy)"
+fi
+environment_id="$(curl -sf http://127.0.0.1:3773/.well-known/t3/environment | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).environmentId))')"
+ENV_ID="$environment_id" TOK="$upstream_token" VER="$("$t3" --version | sed 's/^t3 v//')" node -e '
+  const o = { environmentId: process.env.ENV_ID, t3Version: process.env.VER };
+  if (process.env.TOK) o.upstreamToken = process.env.TOK;
+  console.log(JSON.stringify(o));
+'

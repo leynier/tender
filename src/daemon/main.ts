@@ -1,8 +1,15 @@
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { loadConfig, readSecret } from "./config.ts";
 import { Store } from "./store.ts";
 import { Router } from "./router.ts";
+import { Boat } from "./boat.ts";
+import { Machines, loadAssets } from "./machines.ts";
+import { Monitor } from "./monitor.ts";
+import { registerApi } from "./api.ts";
+import { ProxyManager } from "./proxy/manager.ts";
+import { registerMcp } from "./mcp.ts";
 import { bearer, safeEqual } from "../shared/http.ts";
 import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
@@ -11,28 +18,50 @@ import { TENDER_VERSION } from "../shared/version.ts";
 const config = loadConfig();
 const apiToken = readSecret(config, "api-token", true);
 const store = new Store(join(config.dataDir, "tender.sqlite"));
+const boat = new Boat(readSecret(config, "boat-api-key", true), config.boatApiUrl);
+// provision.sh and watchdog.mjs sit next to the bundled daemon; TENDER_ASSETS_DIR for development.
+const assetsDir = process.env.TENDER_ASSETS_DIR ? pathToFileURL(`${process.env.TENDER_ASSETS_DIR.replace(/\/+$/, "")}/`) : new URL("./", import.meta.url);
+const machines = new Machines(config, store, boat, loadAssets(assetsDir));
+const monitor = new Monitor(machines);
+const proxies = new ProxyManager(config, machines);
+monitor.onDrain = proxies.onDrain;
 const startedAt = Date.now();
 
-const router = new Router();
-router.add("GET", "/healthz", () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }), {
-  public: true,
-});
+// A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
+for (const row of machines.list()) {
+  if (row.state === "waking") store.updateMachine(row.id, { state: "running" });
+}
 
-const server = createServer((req, res) => {
-  void router.handle(req, res, (r) => {
-    const token = bearer(r);
-    return token !== undefined && safeEqual(token, apiToken);
-  });
-});
+const router = new Router();
+router.add(
+  "GET",
+  "/healthz",
+  () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
+  { public: true },
+);
+registerApi(router, { machines, monitor, pairing: (id) => proxies.pairing(id), proxies });
+registerMcp(router, { machines, monitor, pairing: (id) => proxies.pairing(id), proxies });
+
+const authorized = (r: Parameters<Parameters<Router["handle"]>[2]>[0]) => {
+  const token = bearer(r);
+  return token !== undefined && safeEqual(token, apiToken);
+};
+const server = createServer((req, res) => void router.handle(req, res, authorized));
+server.requestTimeout = 15 * 60_000;
 server.listen(config.apiPort, config.listenHost, () => {
   log("api.listening", { host: config.listenHost, port: config.apiPort, version: TENDER_VERSION, t3: T3_VERSION });
 });
+await proxies.start();
+monitor.start();
 
 const shutdown = (signal: string) => {
   log("shutdown", { signal });
+  monitor.stop();
+  proxies.stop();
   server.close();
   store.close();
   process.exit(0);
 };
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("unhandledRejection", (error) => log("unhandled_rejection", { error: String(error) }));

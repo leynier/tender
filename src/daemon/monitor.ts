@@ -1,0 +1,196 @@
+import type { Machines } from "./machines.ts";
+import type { MachineRow } from "./store.ts";
+import type { WatchdogStatus } from "./watchdogClient.ts";
+import { isRunning, isStopped } from "./boat.ts";
+import { errorMessage, log } from "../shared/log.ts";
+
+const WATCHDOG_POLL_MS = 5_000;
+const BOAT_POLL_MS = 20_000;
+const REAPER_MS = 60_000;
+const SCHEDULER_MS = 30_000;
+/** Wake this long before T3's next due work, for work that came due while the machine slept. */
+const WAKE_AHEAD_MS = 2 * 60_000;
+/** boat keeps a stopped disk at least 14 days; machines asleep this long get a short wake. */
+const KEEPALIVE_MS = 12 * 24 * 60 * 60_000;
+/** Overdue sleep: tender retries the stop of a machine whose own stop failed this often. */
+const OVERDUE_RETRY_MS = 2 * 60_000;
+/** Reaper gives up telling the user after this long, but keeps trying. */
+const REAPER_WARN_MS = 15 * 60_000;
+/** A trial machine's lifetime is pushed back when less than this is left. */
+const TRIAL_EXTEND_MS = 30 * 60_000;
+
+/**
+ * Called when a machine drains: capture what clients need while it sleeps. Resolves true when the
+ * capture is complete, which acks the drain so the watchdog stops at once.
+ */
+export type DrainHandler = (row: MachineRow, manifest: NonNullable<WatchdogStatus["manifest"]>) => Promise<boolean>;
+
+/** Background loops: watchdog status, boat state, the reaper and scheduled wakes. */
+export class Monitor {
+  private readonly machines: Machines;
+  private timers: NodeJS.Timeout[] = [];
+  private readonly lastStatus = new Map<string, WatchdogStatus>();
+  private readonly draining = new Map<string, number>();
+  private readonly overdueAt = new Map<string, number>();
+  onDrain: DrainHandler = async () => true;
+
+  constructor(machines: Machines) {
+    this.machines = machines;
+  }
+
+  status(id: string) {
+    return this.lastStatus.get(id) ?? null;
+  }
+
+  start() {
+    const every = (ms: number, fn: () => Promise<void>) => {
+      let running = false;
+      const run = async () => {
+        if (running) return;
+        running = true;
+        try {
+          await fn();
+        } catch (error) {
+          log("monitor.error", { error: errorMessage(error) });
+        } finally {
+          running = false;
+        }
+      };
+      void run();
+      this.timers.push(setInterval(run, ms));
+    };
+    every(WATCHDOG_POLL_MS, () => this.pollWatchdogs());
+    every(BOAT_POLL_MS, () => this.pollBoat());
+    every(REAPER_MS, () => this.reap());
+    every(SCHEDULER_MS, () => this.schedule());
+  }
+
+  stop() {
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+  }
+
+  private async pollWatchdogs() {
+    const rows = this.machines.list().filter((r) => r.state === "running" || r.state === "draining");
+    await Promise.all(rows.map((row) => this.pollWatchdog(row)));
+  }
+
+  private async pollWatchdog(row: MachineRow) {
+    const watchdog = this.machines.watchdog(row);
+    if (!watchdog) return;
+    let status: WatchdogStatus;
+    try {
+      status = await watchdog.status();
+    } catch {
+      this.lastStatus.delete(row.id);
+      return;
+    }
+    this.lastStatus.set(row.id, status);
+    this.machines.setNextDue(row, status.nextDueAt);
+    if (status.phase === "active") {
+      this.draining.delete(row.id);
+      if (row.state === "draining") this.machines.markRunning(row);
+      return;
+    }
+    if (status.phase === "draining" && status.manifest && !status.acked && !status.sleepBroken) {
+      const sequence = status.manifest.sequence;
+      if (this.draining.get(row.id) === sequence) return;
+      this.draining.set(row.id, sequence);
+      log("machine.draining", { id: row.id, name: row.name, sequence });
+      let confirmed = false;
+      try {
+        confirmed = await this.onDrain(row, status.manifest);
+      } catch (error) {
+        log("machine.capture_failed", { id: row.id, error: errorMessage(error) });
+      }
+      this.machines.setCapture(this.machines.get(row.id), sequence, confirmed);
+      if (confirmed) await watchdog.sleepAck(sequence).catch((e) => log("machine.ack_failed", { id: row.id, error: errorMessage(e) }));
+      return;
+    }
+    if (status.sleepBroken) {
+      const last = this.overdueAt.get(row.id) ?? 0;
+      if (Date.now() - last < OVERDUE_RETRY_MS || !row.sandboxId) return;
+      this.overdueAt.set(row.id, Date.now());
+      try {
+        await watchdog.overdueStop();
+      } catch {
+        return; // Not now: someone used it, or a tick stopped it meanwhile.
+      }
+      log("machine.overdue_stop", { id: row.id, name: row.name });
+      try {
+        await this.machines.boat.stop(row.sandboxId);
+      } catch (error) {
+        log("machine.overdue_stop_failed", { id: row.id, error: errorMessage(error) });
+        await watchdog.overdueStop(true).catch(() => {});
+      }
+    }
+  }
+
+  private async pollBoat() {
+    const rows = this.machines.list().filter((r) => r.sandboxId && r.state !== "creating" && r.state !== "deleting");
+    if (rows.length === 0) return;
+    const sandboxes = new Map((await this.machines.boat.list()).map((s) => [s.id, s]));
+    const trial = await this.machines.boat.isTrial();
+    for (const row of rows) {
+      const sandbox = sandboxes.get(row.sandboxId!);
+      if (!sandbox) continue;
+      // A trial machine would stop at its lifetime's end: pushed back in its last 30 minutes.
+      if (trial && isRunning(sandbox) && sandbox.archiveAfter && Date.parse(sandbox.archiveAfter) - Date.now() < TRIAL_EXTEND_MS) {
+        await this.machines.boat.extend(sandbox.id).catch((e) => log("machine.extend_failed", { id: row.id, error: errorMessage(e) }));
+      }
+      if (isStopped(sandbox)) {
+        this.lastStatus.delete(row.id);
+        this.draining.delete(row.id);
+        this.machines.markStopped(row, sandbox);
+      } else if (isRunning(sandbox) && row.state === "sleeping" && !this.machines.isWaking(row.id)) {
+        // Resumed elsewhere (the boat dashboard, the CLI): it serves again.
+        this.machines.markRunning(row);
+      }
+    }
+  }
+
+  /** Deletes queued sandboxes until boat's own list confirms each gone. */
+  private async reap() {
+    const queue = this.machines.store.db.prepare("SELECT sandbox_id AS id, reason, since, attempts FROM reaper").all() as {
+      id: string;
+      reason: string;
+      since: number;
+      attempts: number;
+    }[];
+    if (queue.length === 0) return;
+    for (const item of queue) {
+      try {
+        await this.machines.boat.delete(item.id);
+      } catch (error) {
+        this.machines.store.db
+          .prepare("UPDATE reaper SET attempts = attempts + 1, last_error = ? WHERE sandbox_id = ?")
+          .run(errorMessage(error), item.id);
+        if (Date.now() - item.since > REAPER_WARN_MS) log("reaper.stuck", { sandboxId: item.id, reason: item.reason, error: errorMessage(error) });
+      }
+    }
+    // Confirmed only by boat's list, never by a delete's answer alone.
+    const present = new Set((await this.machines.boat.list()).filter((s) => s.state !== "cancelled").map((s) => s.id));
+    for (const item of queue) {
+      if (!present.has(item.id)) {
+        this.machines.store.db.prepare("DELETE FROM reaper WHERE sandbox_id = ?").run(item.id);
+        log("reaper.deleted", { sandboxId: item.id, reason: item.reason });
+      }
+    }
+  }
+
+  /** Wakes sleeping machines ahead of T3's scheduled work, and before boat could drop their disk. */
+  private async schedule() {
+    const now = Date.now();
+    for (const row of this.machines.list()) {
+      if (row.state !== "sleeping") continue;
+      // Work that came due after the machine went to sleep; what came due while it ran had its chance.
+      if (row.nextDueAt !== null && row.lastSleepAt !== null && row.nextDueAt > row.lastSleepAt && row.nextDueAt - WAKE_AHEAD_MS <= now) {
+        void this.machines.wake(row.id, "scheduled work").catch(() => {});
+        continue;
+      }
+      if (row.lastSleepAt !== null && now - row.lastSleepAt > KEEPALIVE_MS) {
+        void this.machines.wake(row.id, "disk keep-alive").catch(() => {});
+      }
+    }
+  }
+}
