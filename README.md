@@ -21,7 +21,8 @@ T3 Code ──http/ws──> tender proxy (one port per machine) ──https/wss
 
 - **Proxy.** One HTTP and WebSocket server per machine, at the root path T3 Code requires. It is its own auth server towards T3 Code (one-time pairing codes, long-lived tokens) and uses a long-lived bearer upstream. Awake, frames pass through, minus `directEndpoints` (which would let clients bypass it). Asleep, it answers what it truthfully can and wakes the machine for the rest. The policy for every RPC lives in `src/policies`; a new T3 RPC fails the build until someone classifies it, and an unknown one at runtime wakes the machine.
 - **Watchdog.** `src/watchdog`, bundled to one file and run on the machine with the Node it already has. Idle means no agent run in flight, no sustained CPU use, no keep-awake, no work due within 5 minutes and no use for the configured delay. Before it stops the machine it publishes a manifest; tender captures the shell and chats and acks; only then does it stop at that exact sequence.
-- **Providers.** Claude Code and Codex on the machines reach a [ccs-remote](https://github.com/kaitranntt/ccs) account pool over NetBird, so no account credential lives on a machine.
+- **Providers.** Claude Code, Codex and OpenCode on the machines reach a [ccs-remote](https://github.com/kaitranntt/ccs) account pool over NetBird, so no account credential lives on a machine. Antigravity signs in per machine with your Google account (`tender signin <machine> antigravity`), and Copilot reads a GitHub token from the optional `copilot-token` secret.
+- **HTTPS.** With `TENDER_HTTPS_DOMAIN` set, every machine also answers at `https://<name>.<domain>`, so T3 Code's hosted web app (app.t3.codes) can pair with it. A wildcard DNS record points at the private address; `make cert` gets the certificate over Cloudflare DNS-01 and `make install-cert-timer` renews it daily. Chrome asks once to allow the site to reach your local network: allow it.
 
 ## Requirements
 
@@ -38,6 +39,8 @@ T3 Code ──http/ws──> tender proxy (one port per machine) ──https/wss
    - `netbird-setup-key`: a reusable, ephemeral setup key whose group may reach only ccs-remote's port (optional).
    - `ccs-token`: the ccs-remote API key (optional).
    - `hub-token`: a session on the hub T3 (optional; see `.env.example` for the scopes).
+   - `copilot-token`: a GitHub token with Copilot access, for Copilot on machines (optional).
+   - `machine-env`: extra `KEY=VALUE` lines for T3 on every machine (optional).
    - `api-token`: created by `make secrets`.
 4. `make build`, then `make install-unit` and `sudo systemctl start tender`. `make check` probes `/healthz`.
 
@@ -50,11 +53,12 @@ docker compose exec tender tender sleep dev        # or let the watchdog decide
 docker compose exec tender tender keep-awake dev --hours 2
 docker compose exec tender tender add-project dev my-repo
 docker compose exec tender tender wakes dev        # what woke it, and why
+docker compose exec tender tender signin dev antigravity   # then --code <code from Google>
 ```
 
 Paste the pairing link in T3 Code: **Settings → Connections → Add environment**. The CLI works from any computer that reaches the API with `TENDER_API` and `TENDER_TOKEN`.
 
-The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `list_hub_projects`, `add_project`, `delete_machine`.
+The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
 
 ## Updating T3
 
