@@ -18,7 +18,7 @@ interface Tool {
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 
-export function registerMcp(router: Router, { machines, monitor, pairing, proxies }: ApiDeps & { projects?: unknown }) {
+export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub }: ApiDeps) {
   const tools: Tool[] = [
     {
       name: "list_machines",
@@ -76,11 +76,25 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
       run: ({ machine }) => machines.wakes(machine),
     },
     {
+      name: "list_hub_projects",
+      description: "Projects on the hub T3 (this computer) that add_project can copy to a machine: the ones with a git remote.",
+      inputSchema: { type: "object", properties: {} },
+      run: () => hub.projects(),
+    },
+    {
+      name: "add_project",
+      description: "Add a hub project to a machine, as T3 Code's \"Add to another machine\" does: cloned over HTTPS there, with its .env files. Returns once cloned.",
+      inputSchema: { type: "object", properties: { ...machineArg, project: { type: "string", description: "Project id, name or path on the hub" } }, required: ["machine", "project"] },
+      run: ({ machine, project }) => hub.addProject(machine, project),
+    },
+    {
       name: "delete_machine",
       description: "Delete a machine and its boat sandbox. Irreversible: the disk and its chats are gone.",
       inputSchema: { type: "object", properties: machineArg, required: ["machine"] },
       run: async ({ machine }) => {
-        await machines.remove(machine);
+        const row = machines.get(machine);
+        await hub.unlink(row);
+        await machines.remove(row.id);
         return { ok: true };
       },
     },

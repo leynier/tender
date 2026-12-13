@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import type { Config } from "../config.ts";
 import type { Machines } from "../machines.ts";
 import type { MachineRow } from "../store.ts";
@@ -64,8 +65,11 @@ export class ProxyManager {
   private remove(id: string) {
     this.proxies.get(id)?.close();
     this.proxies.delete(id);
-    this.runtimes.get(id)?.update(undefined);
+    const runtime = this.runtimes.get(id);
+    runtime?.update(undefined);
     this.runtimes.delete(id);
+    // A deleted machine's capture and recordings go with it.
+    if (runtime) rmSync(runtime.dir, { recursive: true, force: true });
   }
 
   /** A one-time pairing URL for T3 Code (15 minutes), and its app link. */

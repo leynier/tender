@@ -10,6 +10,11 @@ export interface Config {
   proxyPorts: { first: number; last: number };
   /** Host clients use to reach the proxies and the API (the NetBird address or name). */
   publicHost: string;
+  /**
+   * Host the hub T3 uses to reach machine proxies. T3 links only over https, Tailscale or
+   * loopback, so on the hub's own computer this is 127.0.0.1 (compose publishes the proxies there).
+   */
+  linkHost: string;
   /** ccs-remote as machines reach it over NetBird, without a trailing slash or /v1. */
   ccsUrl: string;
   netbirdManagementUrl: string;
@@ -49,6 +54,7 @@ export function loadConfig(): Config {
     apiPort: int("TENDER_API_PORT", 47790),
     proxyPorts: range("TENDER_PROXY_PORTS", "47800-47819"),
     publicHost,
+    linkHost: process.env.TENDER_LINK_HOST || "127.0.0.1",
     ccsUrl: (process.env.TENDER_CCS_URL ?? "").replace(/\/+$/, ""),
     netbirdManagementUrl: process.env.TENDER_NETBIRD_MANAGEMENT_URL ?? "",
     hubT3Url: (process.env.TENDER_HUB_T3_URL ?? "").replace(/\/+$/, ""),

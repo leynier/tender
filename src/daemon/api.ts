@@ -2,6 +2,7 @@ import type { Machines } from "./machines.ts";
 import type { Monitor } from "./monitor.ts";
 import type { Router } from "./router.ts";
 import type { ProxyManager } from "./proxy/manager.ts";
+import type { Hub } from "./hub.ts";
 import { HttpError, readJson } from "../shared/http.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
@@ -11,10 +12,11 @@ export interface ApiDeps {
   monitor: Monitor;
   pairing: (machineId: string) => { pairingUrl: string; appLink: string; expiresAt: string };
   proxies: ProxyManager;
+  hub: Hub;
 }
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
-export function registerApi(router: Router, { machines, monitor, pairing, proxies }: ApiDeps) {
+export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub }: ApiDeps) {
   router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION }));
 
   router.add("GET", "/machines", () => ({
@@ -74,8 +76,26 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     return { revoked };
   });
 
+  router.add("GET", "/hub/projects", async () => ({ projects: await hub.projects() }));
+
+  router.add("POST", "/machines/:id/projects", async ({ params, req }) => {
+    const body = await readJson<{ project?: string }>(req);
+    if (!body.project) throw new HttpError(400, "project is required", "bad_project");
+    return hub.addProject(params.id!, body.project);
+  });
+
+  router.add("POST", "/machines/:id/link", async ({ params }) => {
+    const row = machines.get(params.id!);
+    if (row.state !== "running") throw new HttpError(409, "wake the machine first", "not_running");
+    machines.store.updateMachine(row.id, { linkExpiresAt: null });
+    await hub.ensureLinked(machines.get(row.id));
+    return machines.view(machines.get(row.id));
+  });
+
   router.add("DELETE", "/machines/:id", async ({ params }) => {
-    await machines.remove(params.id!);
+    const row = machines.get(params.id!);
+    await hub.unlink(row);
+    await machines.remove(row.id);
     return { ok: true };
   });
 }

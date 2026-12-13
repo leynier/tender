@@ -10,7 +10,7 @@ import { CLIENT_TOKEN_TTL_SECS } from "./auth.ts";
 import type { MachineRuntime } from "./runtime.ts";
 import { Session } from "./session.ts";
 import { flagsFromQuery } from "./threads.ts";
-import { readBody, sendJson } from "../../shared/http.ts";
+import { randomToken, readBody, sendJson } from "../../shared/http.ts";
 import { errorMessage, log } from "../../shared/log.ts";
 
 type Json = any;
@@ -110,6 +110,16 @@ export class MachineProxy {
       res.writeHead(200, CORS_HEADERS);
       res.end();
       return;
+    }
+
+    // Linking from another T3 server (the hub): the machine issues tokens only for its own /mcp.
+    if ((path === "/oauth/mcp/decision" || path === "/oauth/mcp/token") && req.method === "POST") return this.linkStep(req, res, url, path);
+    if (path === "/mcp" && req.method === "POST" && this.m.power() !== "running") {
+      const body = await readBody(req, 10_000_000);
+      const handled = this.mcpHandshake(body, res);
+      if (handled) return;
+      await this.m.wakeForRequest("a linked T3 server");
+      return this.passthrough(req, res, url, { keepAuthorization: true, body });
     }
 
     // Asset and attachment URLs carry their own token; MCP carries upstream-issued tokens.
@@ -241,8 +251,60 @@ export class MachineProxy {
     res.end(body);
   }
 
+  /** Rewrites `resource` to the machine's own /mcp in the link handshake's decision and token steps. */
+  private async linkStep(req: IncomingMessage, res: ServerResponse, url: URL, path: string) {
+    if (this.m.power() !== "running") await this.m.wakeForRequest("linking");
+    const upstream = this.m.upstream();
+    if (!upstream) return sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
+    const resource = `${upstream.url}/mcp`;
+    const raw = (await readBody(req, 64_000)).toString("utf8");
+    let body = raw;
+    if (path === "/oauth/mcp/decision") {
+      try {
+        const decision = JSON.parse(raw);
+        if (decision?.authorization) decision.authorization.resource = resource;
+        body = JSON.stringify(decision);
+      } catch {}
+    } else {
+      const form = new URLSearchParams(raw);
+      if (form.has("resource")) form.set("resource", resource);
+      body = form.toString();
+    }
+    return this.passthrough(req, res, url, { keepAuthorization: true, body: Buffer.from(body) });
+  }
+
+  /**
+   * T3 gives a link's MCP handshake 3 s, less than a wake can take: for a sleeping machine the
+   * proxy answers it itself; the call that follows waits for the wake, the machine refuses the
+   * unknown session and the linker opens a real one.
+   */
+  private mcpHandshake(body: Buffer, res: ServerResponse): boolean {
+    let msg: Json;
+    try {
+      msg = JSON.parse(body.toString("utf8"));
+    } catch {
+      return false;
+    }
+    if (msg?.method === "initialize") {
+      void this.m.wakeForRequest("a linked T3 server").catch(() => {});
+      sendJson(
+        res,
+        200,
+        { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion, capabilities: {}, serverInfo: { name: "tender", version: "1" } } },
+        { "mcp-session-id": randomToken(16), ...CORS_HEADERS },
+      );
+      return true;
+    }
+    if (msg?.method === "notifications/initialized") {
+      res.writeHead(202, CORS_HEADERS);
+      res.end();
+      return true;
+    }
+    return false;
+  }
+
   /** Streams a request to the machine and its answer back, gzip and all. */
-  private passthrough(req: IncomingMessage, res: ServerResponse, url: URL, opts: { keepAuthorization: boolean }): Promise<void> {
+  private passthrough(req: IncomingMessage, res: ServerResponse, url: URL, opts: { keepAuthorization: boolean; body?: Buffer }): Promise<void> {
     const upstream = this.m.upstream();
     if (!upstream) {
       sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
@@ -256,6 +318,10 @@ export class MachineProxy {
     if (!opts.keepAuthorization) headers.authorization = `Bearer ${upstream.token}`;
     delete headers.dpop;
     if (headers.origin) headers.origin = target.origin;
+    if (opts.body) {
+      headers["content-length"] = String(opts.body.length);
+      delete headers["accept-encoding"];
+    }
     return new Promise((resolve, reject) => {
       const send = target.protocol === "https:" ? httpsRequest : httpRequest;
       const out = send(target, { method: req.method, headers }, (up) => {
@@ -271,7 +337,8 @@ export class MachineProxy {
         up.on("error", reject);
       });
       out.on("error", reject);
-      req.pipe(out);
+      if (opts.body) out.end(opts.body);
+      else req.pipe(out);
     });
   }
 

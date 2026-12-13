@@ -61,7 +61,7 @@ ws.on("open", () => {
   send({ _tag: "Request", id: 1, tag: "subscribeServerConfig", payload: { environmentThemes: true, providerStatusDeltas: true }, headers: [] });
   send({ _tag: "Request", id: 2, tag: "orchestration.subscribeShell", payload: { requestCompletionMarker: true }, headers: [] });
   if (process.env.THREAD_ID)
-    send({ _tag: "Request", id: 3, tag: "orchestration.subscribeThread", payload: { threadId: process.env.THREAD_ID, acceptBoundedSnapshot: true }, headers: [] });
+    send({ _tag: "Request", id: 3, tag: "orchestration.subscribeThread", payload: { threadId: process.env.THREAD_ID, acceptBoundedSnapshot: true, acceptDeferredWork: true, acceptCompactTurnItems: true, acceptCompactIds: true, acceptDedupedBodies: true, requestCompletionMarker: true }, headers: [] });
   send({ _tag: "Request", id: 4, tag: "server.probe", payload: {}, headers: [] });
 });
 

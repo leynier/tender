@@ -10,6 +10,7 @@ import { Monitor } from "./monitor.ts";
 import { registerApi } from "./api.ts";
 import { ProxyManager } from "./proxy/manager.ts";
 import { registerMcp } from "./mcp.ts";
+import { Hub } from "./hub.ts";
 import { bearer, safeEqual } from "../shared/http.ts";
 import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
@@ -25,6 +26,8 @@ const machines = new Machines(config, store, boat, loadAssets(assetsDir));
 const monitor = new Monitor(machines);
 const proxies = new ProxyManager(config, machines);
 monitor.onDrain = proxies.onDrain;
+const hub = new Hub(config, machines, readSecret(config, "hub-token"));
+machines.on("changed", (row) => hub.linkSoon(row));
 const startedAt = Date.now();
 
 // A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
@@ -39,8 +42,9 @@ router.add(
   () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
   { public: true },
 );
-registerApi(router, { machines, monitor, pairing: (id) => proxies.pairing(id), proxies });
-registerMcp(router, { machines, monitor, pairing: (id) => proxies.pairing(id), proxies });
+const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub };
+registerApi(router, deps);
+registerMcp(router, deps);
 
 const authorized = (r: Parameters<Parameters<Router["handle"]>[2]>[0]) => {
   const token = bearer(r);
