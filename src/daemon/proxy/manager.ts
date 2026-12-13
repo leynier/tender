@@ -69,7 +69,10 @@ export class ProxyManager {
     runtime?.update(undefined);
     this.runtimes.delete(id);
     // A deleted machine's capture and recordings go with it.
-    if (runtime) rmSync(runtime.dir, { recursive: true, force: true });
+    if (runtime) {
+      runtime.cache.dispose();
+      rmSync(runtime.dir, { recursive: true, force: true });
+    }
   }
 
   /** A one-time pairing URL for T3 Code (15 minutes), and its app link. */

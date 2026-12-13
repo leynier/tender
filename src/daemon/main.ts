@@ -69,3 +69,5 @@ const shutdown = (signal: string) => {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("unhandledRejection", (error) => log("unhandled_rejection", { error: String(error) }));
+// One bad timer must not drop every client and proxy: log it and keep serving.
+process.on("uncaughtException", (error) => log("uncaught_exception", { error: String(error), stack: error.stack?.split("\n").slice(0, 5).join(" | ") }));

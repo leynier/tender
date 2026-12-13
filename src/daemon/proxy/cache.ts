@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isConnectionStream, recordedStream } from "../../policies/classify.ts";
+import { errorMessage, log } from "../../shared/log.ts";
 import type { ThreadFlags } from "./threads.ts";
 
 type Json = any;
@@ -69,6 +70,7 @@ export class Cache {
   data: CacheData;
   private readonly path: string;
   private saveTimer: NodeJS.Timeout | null = null;
+  private disposed = false;
 
   constructor(dir: string) {
     mkdirSync(dir, { recursive: true });
@@ -82,7 +84,7 @@ export class Cache {
 
   /** Debounced: frequent stream updates write at most once a second. */
   save() {
-    if (this.saveTimer) return;
+    if (this.saveTimer || this.disposed) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.flush();
@@ -94,9 +96,22 @@ export class Cache {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    if (this.disposed) return;
     const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.data));
-    renameSync(tmp, this.path);
+    try {
+      writeFileSync(tmp, JSON.stringify(this.data));
+      renameSync(tmp, this.path);
+    } catch (error) {
+      // A full disk or a removed machine must not take the daemon down; the next save retries.
+      log("cache.save_failed", { path: this.path, error: errorMessage(error) });
+    }
+  }
+
+  /** The machine is gone: nothing more is written. */
+  dispose() {
+    this.disposed = true;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
   }
 
   bumpEpoch() {
