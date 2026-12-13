@@ -5,9 +5,13 @@
   "type": "module",
   "description": "Sleep-aware T3 Code machines on boat.dev, run as a headless service",
   "license": "MIT",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "packageManager": "pnpm@12.26.0",
-  "bin": { "tender": "dist/cli.mjs" },
+  "bin": {
+    "tender": "dist/cli.mjs"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "gen:rpc": "node scripts/gen-rpc.mjs",
@@ -16,14 +20,14 @@
     "dev": "node --no-warnings src/daemon/main.ts"
   },
   "dependencies": {
-    "ws": "8.18.3"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
-    "@types/ws": "8.18.1",
+    "@types/ws": "8.18.2",
     "effect": "4.2.0",
     "esbuild": "0.27.0",
     "typescript": "5.9.3",
-    "vitest": "4.0.15"
+    "vitest": "4.1.12"
   }
 }
