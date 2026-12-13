@@ -11,6 +11,7 @@ import { registerApi } from "./api.ts";
 import { ProxyManager } from "./proxy/manager.ts";
 import { registerMcp } from "./mcp.ts";
 import { Hub } from "./hub.ts";
+import { HttpsFront } from "./proxy/front.ts";
 import { bearer, safeEqual } from "../shared/http.ts";
 import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
@@ -57,10 +58,26 @@ server.listen(config.apiPort, config.listenHost, () => {
 });
 await proxies.start();
 monitor.start();
+let front: HttpsFront | null = null;
+if (config.httpsDomain) {
+  front = new HttpsFront({
+    domain: config.httpsDomain,
+    certFile: config.certFile,
+    keyFile: config.keyFile,
+    port: config.httpsPort,
+    host: config.listenHost,
+    route: (name) => proxies.serverFor(name),
+  });
+  await front.start().catch((error) => {
+    log("https.failed", { error: String(error) });
+    front = null;
+  });
+}
 
 const shutdown = (signal: string) => {
   log("shutdown", { signal });
   monitor.stop();
+  front?.stop();
   proxies.stop();
   server.close();
   store.close();

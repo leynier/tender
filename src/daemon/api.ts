@@ -10,7 +10,7 @@ import { TENDER_VERSION } from "../shared/version.ts";
 export interface ApiDeps {
   machines: Machines;
   monitor: Monitor;
-  pairing: (machineId: string) => { pairingUrl: string; appLink: string; expiresAt: string };
+  pairing: (machineId: string) => { pairingUrl: string; appLink: string; httpsPairingUrl: string | null; expiresAt: string };
   proxies: ProxyManager;
   hub: Hub;
 }

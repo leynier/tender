@@ -5,3 +5,4 @@ dist/
 *.sqlite-*
 /secrets/
 .tender.service.rendered
+.tender.service.rendered.cert

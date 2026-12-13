@@ -23,6 +23,11 @@ export interface Config {
   dataDir: string;
   secretsDir: string;
   boatApiUrl: string;
+  /** `<name>.<httpsDomain>` serves each machine over HTTPS; empty turns HTTPS off. */
+  httpsDomain: string;
+  httpsPort: number;
+  certFile: string;
+  keyFile: string;
   /** Idle time before a machine sleeps. */
   sleepAfterSecs: number;
   defaultSize: string;
@@ -61,6 +66,10 @@ export function loadConfig(): Config {
     dataDir: process.env.TENDER_DATA_DIR || "/var/lib/tender",
     secretsDir: process.env.TENDER_SECRETS_DIR || "/run/secrets/tender",
     boatApiUrl: (process.env.TENDER_BOAT_API_URL || "https://boat.dev/api/v1").replace(/\/+$/, ""),
+    httpsDomain: (process.env.TENDER_HTTPS_DOMAIN ?? "").replace(/^\*?\./, "").toLowerCase(),
+    httpsPort: int("TENDER_HTTPS_LISTEN_PORT", 8443),
+    certFile: process.env.TENDER_CERT_FILE || "/run/certs/cert.pem",
+    keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
   };

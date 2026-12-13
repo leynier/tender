@@ -20,6 +20,8 @@ const CORS_HEADERS = {
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "authorization, b3, traceparent, content-type, dpop, x-t3-orchestration-protocol",
   "access-control-max-age": "600",
+  // Chrome's Private Network Access: an https page (app.t3.codes) reaching a private address.
+  "access-control-allow-private-network": "true",
 };
 /** Capabilities that would make clients pair with DPoP keys the proxy does not verify. */
 const STRIPPED_CAPABILITIES = ["sessionKeyPairing", "accessTokenRenewal"];

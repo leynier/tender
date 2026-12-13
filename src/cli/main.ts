@@ -76,6 +76,7 @@ function table(rows: string[][]) {
 function printPairing(p: Json) {
   console.log(`Pairing URL (one use, until ${p.expiresAt}):\n  ${p.pairingUrl}`);
   console.log(`App link:\n  ${p.appLink}`);
+  if (p.httpsPairingUrl) console.log(`HTTPS (app.t3.codes and other https pages):\n  ${p.httpsPairingUrl}`);
   console.log("Paste the URL in T3 Code: Settings → Connections → Add environment.");
 }
 

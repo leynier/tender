@@ -33,6 +33,12 @@ export class ProxyManager {
     return this.runtimes.get(id);
   }
 
+  /** The proxy server of the machine named `name`, for the HTTPS front. */
+  serverFor(name: string) {
+    const row = this.machines.store.machine(name);
+    return row ? this.proxies.get(row.id)?.server : undefined;
+  }
+
   clients(id: string) {
     return this.proxies.get(id)?.clientCount() ?? 0;
   }
@@ -80,9 +86,12 @@ export class ProxyManager {
     const row = this.machines.get(machineId);
     const { code, expiresAt } = this.auth.createPairingCode(row.id);
     const pairingUrl = `http://${this.config.publicHost}:${row.port}/pair#token=${code}`;
+    // The same code pairs over HTTPS too, for T3 Code's hosted web app.
+    const httpsPairingUrl = this.config.httpsDomain ? `https://${row.name}.${this.config.httpsDomain}/pair#token=${code}` : null;
     return {
       pairingUrl,
       appLink: `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`,
+      httpsPairingUrl,
       expiresAt: new Date(expiresAt).toISOString(),
     };
   }

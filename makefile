@@ -5,7 +5,7 @@ API = http://$(TENDER_BIND_IP):$(or $(TENDER_API_PORT),47790)
 UNIT = /etc/systemd/system/tender.service
 RENDERED = .tender.service.rendered
 
-.PHONY: help status check build repair deploy install-unit logs secrets test typecheck gen
+.PHONY: help status check build repair deploy install-unit install-cert-timer cert logs secrets test typecheck gen
 help:
 	@printf '%s\n' \
 	  'make status        Docker and systemd status' \
@@ -15,6 +15,8 @@ help:
 	  'make repair        Restart through systemd (sudo) and check' \
 	  'make install-unit  Render and install the systemd unit (sudo)' \
 	  'make secrets       Create the API token if missing' \
+	  'make cert          Get or renew the HTTPS certificate now' \
+	  'make install-cert-timer  Renew the certificate daily (sudo)' \
 	  'make logs          Follow the daemon log' \
 	  'make test / typecheck / gen'
 
@@ -45,6 +47,16 @@ install-unit:
 	sudo install -m 644 $(RENDERED) $(UNIT)
 	sudo systemctl daemon-reload
 	sudo systemctl enable tender.service
+
+cert:
+	bash deploy/renew-cert.sh
+
+install-cert-timer:
+	sed -e 's|@USER@|$(shell id -un)|g' -e 's|@DIR@|$(CURDIR)|g' deploy/tender-cert.service.in > $(RENDERED).cert
+	sudo install -m 644 $(RENDERED).cert /etc/systemd/system/tender-cert.service
+	sudo install -m 644 deploy/tender-cert.timer /etc/systemd/system/tender-cert.timer
+	sudo systemctl daemon-reload
+	sudo systemctl enable --now tender-cert.timer
 
 secrets:
 	@test -n "$(TENDER_SECRETS_HOST_DIR)" || { echo 'set TENDER_SECRETS_HOST_DIR in .env' >&2; exit 1; }
