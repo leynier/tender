@@ -25,7 +25,9 @@ Usage: tender <command> [args]
   add-project <machine> <project> Copy a project (and its .env files) from the hub T3
   projects                        Projects on the hub T3 that add-project can copy
   signin <machine> antigravity [--code CODE]
-                                  Sign Antigravity in with your Google account (link, then code)
+                                  Sign Antigravity in with your Google account (link, then code);
+                                  new machines get the same sign-in
+  signin --forget antigravity     New machines stop getting the kept Antigravity sign-in
   link <machine>                  Link a running machine again into the hub and peer T3 servers
   reprovision <machine>           Re-apply provisioning on a running machine
   rm <machine> --yes              Delete a machine and its sandbox
@@ -101,6 +103,7 @@ async function main() {
       yes: { type: "boolean" },
       json: { type: "boolean" },
       code: { type: "string" },
+      forget: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -179,10 +182,17 @@ async function main() {
       return;
     }
     case "signin": {
+      if (values.forget) {
+        if ((b ?? a) !== "antigravity") throw new Error("usage: tender signin --forget antigravity");
+        const out = await call("DELETE", "/signin/antigravity");
+        return console.log(out.forgotten ? "New machines no longer get the Antigravity sign-in." : "No Antigravity sign-in was kept.");
+      }
       if (b !== "antigravity") throw new Error("only antigravity signs in through tender; Claude and Codex use ccs-remote");
       const out = await call("POST", `/machines/${m(a)}/signin/antigravity`, values.code ? { code: values.code } : {});
-      if (values.json || values.code) return print(out);
-      if (out.signedIn) return console.log(`${a}: Antigravity is already signed in.`);
+      if (values.json) return print(out);
+      const shared = out.sharedWithNewMachines ? " New machines get the same sign-in." : "";
+      if (values.code) return console.log(out.signedIn ? `${a}: Antigravity is signed in.${shared}` : JSON.stringify(out, null, 2));
+      if (out.signedIn) return console.log(`${a}: Antigravity is already signed in.${shared}`);
       const link = out.url ?? out.link ?? out.signInUrl ?? out.authUrl;
       console.log(`Open this link, sign in with Google, then run:\n  tender signin ${a} antigravity --code <code>\n\n${link ?? JSON.stringify(out, null, 2)}`);
       return;

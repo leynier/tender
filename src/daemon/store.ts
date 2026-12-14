@@ -202,6 +202,10 @@ export class Store {
     this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
+  delete(key: string) {
+    this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+  }
+
   close() {
     this.db.close();
   }

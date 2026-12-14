@@ -276,6 +276,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       NETBIRD_KEY: this.config.netbirdManagementUrl && netbirdKey ? netbirdKey : "",
       MACHINE_ENV: this.machineEnv(),
       ENABLE_COPILOT: readSecret(this.config, "copilot-token") ? "1" : "0",
+      ANTIGRAVITY_TOKEN_B64: Buffer.from(this.store.get(ANTIGRAVITY_KEY) ?? "").toString("base64"),
       WATCHDOG_B64: Buffer.from(this.assets.watchdogBundle).toString("base64"),
     };
     // Secrets travel in the script body, not in the command's recorded environment.
@@ -480,12 +481,45 @@ export class Machines extends EventEmitter<MachineEvents> {
     let row = this.get(idOrName);
     if (row.state !== "running") row = await this.wake(row.id, "antigravity sign-in");
     if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
-    if (code) return this.boat.antigravityComplete(row.sandboxId, code.trim());
+    if (code) {
+      const done = await this.boat.antigravityComplete(row.sandboxId, code.trim());
+      return done.signedIn === true ? { ...done, sharedWithNewMachines: await this.keepAntigravitySignIn(row) } : done;
+    }
     const status = await this.boat.antigravityStatus(row.sandboxId);
-    if (status.signedIn) return { signedIn: true };
+    if (status.signedIn) return { signedIn: true, sharedWithNewMachines: await this.keepAntigravitySignIn(row) };
     // The sign-in takes a person: keep the machine up for it (boat drops it after 10 minutes).
     await this.watchdog(row)?.keepAwake(15).catch(() => {});
     return this.boat.antigravityStart(row.sandboxId);
+  }
+
+  /**
+   * Keeps a signed-in machine's Antigravity credential, which provisioning writes on every new
+   * machine: one Google sign-in serves them all. The CLI refreshes it from its refresh token.
+   */
+  private async keepAntigravitySignIn(row: MachineRow): Promise<boolean> {
+    try {
+      const result = await this.boat.exec(row.sandboxId!, `cat ${ANTIGRAVITY_TOKEN_FILE}`, { timeoutSecs: 30 });
+      const parsed = JSON.parse(result.stdout);
+      if (result.exitCode !== 0 || typeof parsed?.token?.refresh_token !== "string") throw new Error("no refresh token in the credential file");
+      this.store.set(ANTIGRAVITY_KEY, result.stdout.trim());
+      log("antigravity.kept", { from: row.name });
+      return true;
+    } catch (error) {
+      log("antigravity.keep_failed", { from: row.name, error: errorMessage(error) });
+      return false;
+    }
+  }
+
+  /** Stops writing the kept Antigravity sign-in on new machines; machines that have it keep it. */
+  forgetAntigravitySignIn(): { forgotten: boolean } {
+    const had = this.store.get(ANTIGRAVITY_KEY) !== undefined;
+    this.store.delete(ANTIGRAVITY_KEY);
+    if (had) log("antigravity.forgotten", {});
+    return { forgotten: had };
+  }
+
+  hasAntigravitySignIn() {
+    return this.store.get(ANTIGRAVITY_KEY) !== undefined;
   }
 
   wakes(idOrName: string, limit = 50) {
@@ -498,5 +532,8 @@ export class Machines extends EventEmitter<MachineEvents> {
   }
 }
 
+/** Where the Antigravity CLI keeps its Google sign-in on a machine without a keyring. */
+const ANTIGRAVITY_TOKEN_FILE = "~/.gemini/antigravity-cli/antigravity-oauth-token";
+const ANTIGRAVITY_KEY = "antigravity-oauth-token";
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 const tail = (text: string) => text.trim().split("\n").slice(-8).join("\n").slice(-1500);

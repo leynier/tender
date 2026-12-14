@@ -13,6 +13,7 @@
 #   NETBIRD_URL NETBIRD_KEY         NetBird management and setup key (empty skips NetBird)
 #   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (secret-safe: written 0600)
 #   ENABLE_COPILOT  1 to add Copilot (ACP registry) as a provider; it reads COPILOT_GITHUB_TOKEN
+#   ANTIGRAVITY_TOKEN_B64  a kept Antigravity sign-in, written when the machine has none
 # Prints one JSON line last: {"environmentId", "t3Version", "upstreamToken"?}.
 set -euo pipefail
 
@@ -96,6 +97,14 @@ if [ -n "${CCS_URL:-}" ]; then
   }
 }
 JSON
+fi
+# Antigravity: the sign-in kept from another machine, so one Google sign-in serves them all. A
+# machine's own sign-in is never replaced.
+ag_token="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
+  mkdir -p "$(dirname "$ag_token")"
+  (umask 077 && printf '%s' "$ANTIGRAVITY_TOKEN_B64" | base64 -d >"$ag_token")
+  restart_t3=1
 fi
 dropin_body="[Service]
 EnvironmentFile=-$env_file"

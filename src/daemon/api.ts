@@ -76,6 +76,8 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     return { revoked };
   });
 
+  router.add("DELETE", "/signin/antigravity", () => machines.forgetAntigravitySignIn());
+
   router.add("POST", "/machines/:id/signin/antigravity", async ({ params, req }) => {
     const body = await readJson<{ code?: string }>(req);
     return machines.antigravitySignIn(params.id!, body.code);

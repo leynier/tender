@@ -45,7 +45,7 @@ const router = new Router();
 router.add(
   "GET",
   "/healthz",
-  () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
+  () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, antigravitySignInKept: machines.hasAntigravitySignIn(), uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
   { public: true },
 );
 const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub };

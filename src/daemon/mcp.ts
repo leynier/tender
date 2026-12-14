@@ -77,7 +77,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "antigravity_sign_in",
-      description: "Sign a machine's Antigravity in with the user's Google account: call without code to get Google's link for the user, then with the code Google shows them.",
+      description: "Sign a machine's Antigravity in with the user's Google account: call without code to get Google's link for the user, then with the code Google shows them. New machines get the same sign-in.",
       inputSchema: { type: "object", properties: { ...machineArg, code: { type: "string" } }, required: ["machine"] },
       run: ({ machine, code }) => machines.antigravitySignIn(machine, code),
     },
