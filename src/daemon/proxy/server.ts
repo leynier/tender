@@ -114,6 +114,7 @@ export class MachineProxy {
       return;
     }
 
+    if (path === "/api/peer-link/client-pairing" && req.method === "POST") return this.clientPairing(req, res, url);
     // Linking from another T3 server (the hub): the machine issues tokens only for its own /mcp.
     if ((path === "/oauth/mcp/decision" || path === "/oauth/mcp/token") && req.method === "POST") return this.linkStep(req, res, url, path);
     if (path === "/mcp" && req.method === "POST" && this.m.power() !== "running") {
@@ -272,7 +273,45 @@ export class MachineProxy {
       if (form.has("resource")) form.set("resource", resource);
       body = form.toString();
     }
-    return this.passthrough(req, res, url, { keepAuthorization: true, body: Buffer.from(body) });
+    // The token step's answer is the link's token: kept (hashed) so the proxy knows the linker later.
+    const capture =
+      path === "/oauth/mcp/token"
+        ? (status: number, answer: Buffer) => {
+            if (status !== 200) return;
+            try {
+              const token = JSON.parse(answer.toString("utf8"))?.access_token;
+              if (typeof token === "string" && token) this.auth.rememberLinkToken(this.m.id, token);
+            } catch {}
+          }
+        : undefined;
+    return this.passthrough(req, res, url, { keepAuthorization: true, body: Buffer.from(body), capture });
+  }
+
+  /**
+   * "Connect" on a linked machine: the linking T3 server asks, over its link, for a pairing for one
+   * of its clients. The proxy mints its own code, so the client pairs here and the machine can keep
+   * sleeping. A pairing for another link goes to the machine, as the link handshake does.
+   */
+  private async clientPairing(req: IncomingMessage, res: ServerResponse, url: URL) {
+    // A browser never holds a link's token; T3 refuses one here too.
+    if (req.headers.origin !== undefined) return sendJson(res, 403, { error: "forbidden", message: "This route does not accept browser requests." });
+    if (!this.auth.checkLinkToken(this.m.id, this.clientToken(req))) {
+      return sendJson(res, 401, { error: "unauthorized", message: "Only a linked environment's session is accepted here." });
+    }
+    const raw = await readBody(req, 64_000);
+    let request: Json;
+    try {
+      request = JSON.parse(raw.toString("utf8"));
+    } catch {
+      return sendJson(res, 400, { error: "bad_request" });
+    }
+    if (request?.link !== undefined) {
+      if (this.m.power() !== "running") await this.m.wakeForRequest("a link pairing");
+      return this.passthrough(req, res, url, { keepAuthorization: true, body: raw });
+    }
+    const { code, expiresAt } = this.auth.createPairingCode(this.m.id);
+    log("proxy.link_client_pairing", { id: this.m.id });
+    return sendJson(res, 200, { credential: code, expiresAt: new Date(expiresAt).toISOString() });
   }
 
   /**
@@ -306,7 +345,12 @@ export class MachineProxy {
   }
 
   /** Streams a request to the machine and its answer back, gzip and all. */
-  private passthrough(req: IncomingMessage, res: ServerResponse, url: URL, opts: { keepAuthorization: boolean; body?: Buffer }): Promise<void> {
+  private passthrough(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    opts: { keepAuthorization: boolean; body?: Buffer; capture?: (status: number, body: Buffer) => void },
+  ): Promise<void> {
     const upstream = this.m.upstream();
     if (!upstream) {
       sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
@@ -334,8 +378,19 @@ export class MachineProxy {
           resHeaders.location = resHeaders.location.slice(upstream.url.length) || "/";
         }
         res.writeHead(up.statusCode ?? 502, resHeaders);
-        up.pipe(res);
-        up.on("end", resolve);
+        if (opts.capture) {
+          const chunks: Buffer[] = [];
+          up.on("data", (chunk: Buffer) => chunks.push(chunk));
+          up.on("end", () => {
+            const body = Buffer.concat(chunks);
+            opts.capture!(up.statusCode ?? 502, body);
+            res.end(body);
+            resolve();
+          });
+        } else {
+          up.pipe(res);
+          up.on("end", resolve);
+        }
         up.on("error", reject);
       });
       out.on("error", reject);

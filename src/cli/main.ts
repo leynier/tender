@@ -26,6 +26,7 @@ Usage: tender <command> [args]
   projects                        Projects on the hub T3 that add-project can copy
   signin <machine> antigravity [--code CODE]
                                   Sign Antigravity in with your Google account (link, then code)
+  link <machine>                  Link a running machine again into the hub and peer T3 servers
   reprovision <machine>           Re-apply provisioning on a running machine
   rm <machine> --yes              Delete a machine and its sandbox
   status                          Daemon health
@@ -184,6 +185,11 @@ async function main() {
       if (out.signedIn) return console.log(`${a}: Antigravity is already signed in.`);
       const link = out.url ?? out.link ?? out.signInUrl ?? out.authUrl;
       console.log(`Open this link, sign in with Google, then run:\n  tender signin ${a} antigravity --code <code>\n\n${link ?? JSON.stringify(out, null, 2)}`);
+      return;
+    }
+    case "link": {
+      const out = await call("POST", `/machines/${m(a)}/link`);
+      for (const l of out.links ?? []) console.log(`${l.target}: ${l.ok ? "linked" : `failed: ${l.error}`}`);
       return;
     }
     case "reprovision":

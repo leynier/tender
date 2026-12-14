@@ -27,8 +27,13 @@ const machines = new Machines(config, store, boat, loadAssets(assetsDir));
 const monitor = new Monitor(machines);
 const proxies = new ProxyManager(config, machines);
 monitor.onDrain = proxies.onDrain;
-const hub = new Hub(config, machines, readSecret(config, "hub-token"));
+const peerTokens = Object.fromEntries(config.linkPeers.map((p) => [p.name, readSecret(config, `peer-${p.name}-token`)]));
+const hub = new Hub(config, machines, readSecret(config, "hub-token"), peerTokens);
 machines.on("changed", (row) => hub.linkSoon(row));
+// A peer that was off when a machine changed (a closed laptop) is linked once both are up.
+const linkSweep = setInterval(() => {
+  for (const row of machines.list()) hub.linkSoon(row);
+}, 10 * 60_000);
 const startedAt = Date.now();
 
 // A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
@@ -77,6 +82,7 @@ if (config.httpsDomain) {
 const shutdown = (signal: string) => {
   log("shutdown", { signal });
   monitor.stop();
+  clearInterval(linkSweep);
   front?.stop();
   proxies.stop();
   server.close();

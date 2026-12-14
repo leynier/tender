@@ -20,12 +20,19 @@ export interface Config {
   netbirdManagementUrl: string;
   /** The mini PC's own T3 server, for links and "Add project". Empty disables both. */
   hubT3Url: string;
+  /**
+   * T3 servers on the user's other computers that every machine is linked into, each with a
+   * `peer-<name>-token` secret. They reach machines over HTTPS, so they need `httpsDomain`.
+   */
+  linkPeers: { name: string; url: string }[];
   dataDir: string;
   secretsDir: string;
   boatApiUrl: string;
   /** `<name>.<httpsDomain>` serves each machine over HTTPS; empty turns HTTPS off. */
   httpsDomain: string;
   httpsPort: number;
+  /** The port clients reach HTTPS on (the host side of `httpsPort`). */
+  httpsPublicPort: number;
   certFile: string;
   keyFile: string;
   /** Idle time before a machine sleeps. */
@@ -40,6 +47,18 @@ const int = (name: string, fallback: number) => {
   if (!Number.isInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
   return value;
 };
+
+/** `mac=http://100.64.0.11:3773,windows=http://100.64.0.12:3773` */
+const peers = (name: string) =>
+  (process.env[name] ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const match = entry.match(/^([a-z0-9][a-z0-9-]*)=(https?:\/\/\S+)$/i);
+      if (!match) throw new Error(`${name}: expected name=url, got ${entry}`);
+      return { name: match[1]!.toLowerCase(), url: match[2]!.replace(/\/+$/, "") };
+    });
 
 const range = (name: string, fallback: string) => {
   const raw = process.env[name] || fallback;
@@ -63,11 +82,13 @@ export function loadConfig(): Config {
     ccsUrl: (process.env.TENDER_CCS_URL ?? "").replace(/\/+$/, ""),
     netbirdManagementUrl: process.env.TENDER_NETBIRD_MANAGEMENT_URL ?? "",
     hubT3Url: (process.env.TENDER_HUB_T3_URL ?? "").replace(/\/+$/, ""),
+    linkPeers: peers("TENDER_LINK_PEERS"),
     dataDir: process.env.TENDER_DATA_DIR || "/var/lib/tender",
     secretsDir: process.env.TENDER_SECRETS_DIR || "/run/secrets/tender",
     boatApiUrl: (process.env.TENDER_BOAT_API_URL || "https://boat.dev/api/v1").replace(/\/+$/, ""),
     httpsDomain: (process.env.TENDER_HTTPS_DOMAIN ?? "").replace(/^\*?\./, "").toLowerCase(),
     httpsPort: int("TENDER_HTTPS_LISTEN_PORT", 8443),
+    httpsPublicPort: int("TENDER_HTTPS_PORT", 443),
     certFile: process.env.TENDER_CERT_FILE || "/run/certs/cert.pem",
     keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),

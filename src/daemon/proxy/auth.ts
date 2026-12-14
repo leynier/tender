@@ -3,6 +3,8 @@ import { randomToken, sha256 } from "../../shared/http.ts";
 
 const PAIRING_TTL_MS = 15 * 60_000;
 const TICKET_TTL_MS = 5 * 60_000;
+/** Link tokens are refreshed long before this; one older is dropped. */
+const LINK_TOKEN_KEEP_MS = 90 * 24 * 60 * 60_000;
 /** Proxy tokens outlive any machine sleep; revoke them with `tender revoke`. */
 export const CLIENT_TOKEN_TTL_SECS = 10 * 365 * 24 * 60 * 60;
 
@@ -70,6 +72,23 @@ export class ProxyAuth {
   revoke(machineId: string, id: string): number {
     if (!/^[0-9a-f]{6,64}$/.test(id)) return 0;
     return Number(this.store.db.prepare("DELETE FROM client_tokens WHERE machine_id = ? AND token_hash LIKE ?").run(machineId, `${id}%`).changes);
+  }
+
+  /** Records a token the machine issued to a linking T3 server; old ones are dropped. */
+  rememberLinkToken(machineId: string, token: string) {
+    this.store.db.prepare("DELETE FROM link_tokens WHERE created_at < ?").run(Date.now() - LINK_TOKEN_KEEP_MS);
+    this.store.db
+      .prepare("INSERT INTO link_tokens (token_hash, machine_id, created_at) VALUES (?, ?, ?) ON CONFLICT(token_hash) DO NOTHING")
+      .run(sha256(token), machineId, Date.now());
+  }
+
+  /** Whether `token` is one the machine issued to a linking T3 server. */
+  checkLinkToken(machineId: string, token: string | undefined): boolean {
+    if (!token) return false;
+    const row = this.store.db.prepare("SELECT machine_id AS machineId FROM link_tokens WHERE token_hash = ?").get(sha256(token)) as
+      | { machineId: string }
+      | undefined;
+    return row?.machineId === machineId;
   }
 
   mintTicket(machineId: string, use: Ticket["use"]): { ticket: string; expiresAt: string } {

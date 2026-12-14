@@ -165,7 +165,6 @@ export class Machines extends EventEmitter<MachineEvents> {
       lastSleepAt: null,
       nextDueAt: null,
       lastError: null,
-      linkExpiresAt: null,
       captureSequence: null,
       captureConfirmed: 0,
     };

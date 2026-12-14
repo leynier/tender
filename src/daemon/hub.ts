@@ -1,6 +1,7 @@
-// The hub: the T3 server on the same computer as tender. Machines are linked into it, so its
-// agents can work on them (delegate_task, the thread tools), and its projects can be added to a
-// machine the way T3 Code's "Add to another machine" does. Ported from t3boat (MIT, Pau Kraft):
+// The hub: the T3 server on the same computer as tender. Machines are linked into it, and into the
+// T3 servers on the user's other computers (peers), so their agents can work on them
+// (delegate_task, the thread tools) and their apps can connect with one click. The hub's projects
+// can also be added to a machine the way T3 Code's "Add to another machine" does. Ported from t3boat (MIT, Pau Kraft):
 // machine/link.rs, machine/projects.rs and projects.rs.
 
 import { randomUUID } from "node:crypto";
@@ -30,15 +31,37 @@ export interface HubProject {
   subdirectory: string;
 }
 
+/** A T3 server machines are linked into: the hub, or a peer on another of the user's computers. */
+interface LinkTarget {
+  name: string;
+  url: string;
+  token: string;
+}
+
+export interface LinkResult {
+  target: string;
+  ok: boolean;
+  error?: string;
+}
+
 export class Hub {
   private readonly config: Config;
   private readonly machines: Machines;
   private readonly token: string | undefined;
+  private readonly targets: LinkTarget[];
 
-  constructor(config: Config, machines: Machines, token: string | undefined) {
+  constructor(config: Config, machines: Machines, token: string | undefined, peerTokens: Record<string, string | undefined>) {
     this.config = config;
     this.machines = machines;
     this.token = token;
+    this.targets = [];
+    if (config.hubT3Url && token) this.targets.push({ name: "hub", url: config.hubT3Url, token });
+    for (const peer of config.linkPeers) {
+      const peerToken = peerTokens[peer.name];
+      if (!peerToken) log("hub.peer_skipped", { peer: peer.name, reason: `no peer-${peer.name}-token secret` });
+      else if (!config.httpsDomain) log("hub.peer_skipped", { peer: peer.name, reason: "peers reach machines over HTTPS: set TENDER_HTTPS_DOMAIN" });
+      else this.targets.push({ name: peer.name, url: peer.url, token: peerToken });
+    }
   }
 
   get enabled() {
@@ -55,78 +78,124 @@ export class Hub {
     return { url: row.upstreamUrl, token: row.upstreamToken };
   }
 
-  /** Where the hub reaches a machine: its proxy, never the machine directly. */
-  private proxyUrl(row: MachineRow) {
+  /**
+   * Where a T3 server reaches a machine: its proxy, never the machine directly. T3 links only over
+   * https, Tailscale or loopback; HTTPS also hands clients an address they can pair at ("Connect").
+   */
+  private linkUrl(row: MachineRow, target: LinkTarget) {
+    if (this.config.httpsDomain) {
+      const port = this.config.httpsPublicPort === 443 ? "" : `:${this.config.httpsPublicPort}`;
+      return `https://${row.name}.${this.config.httpsDomain}${port}`;
+    }
+    if (target.name !== "hub") throw new Error("peers reach machines over HTTPS only");
     return `http://${this.config.linkHost}:${row.port}`;
   }
 
-  /** Links a running machine into the hub, unless a link with a week or more left exists. */
-  async ensureLinked(row: MachineRow): Promise<void> {
-    if (!this.enabled || row.state !== "running" || !row.environmentId) return;
-    if (row.linkExpiresAt !== null && row.linkExpiresAt - Date.now() > RENEW_BEFORE_MS) return;
-    const hub = this.hub();
-    if (!this.linksEnabled) {
-      // Links need the setting on at both ends (Settings → Labs); machines have it from provisioning.
-      await t3Call(hub.url, hub.token, "server.updateSettings", { patch: { linkedEnvironmentsEnabled: true } });
-      this.linksEnabled = true;
-      log("hub.links_enabled", {});
+  private stored(machineId: string, target: string) {
+    return this.machines.store.db.prepare("SELECT url, expires_at AS expiresAt FROM links WHERE machine_id = ? AND target = ?").get(machineId, target) as
+      | { url: string; expiresAt: number }
+      | undefined;
+  }
+
+  private remember(machineId: string, target: string, url: string, expiresAt: number) {
+    this.machines.store.db
+      .prepare(
+        "INSERT INTO links (machine_id, target, url, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT(machine_id, target) DO UPDATE SET url = excluded.url, expires_at = excluded.expires_at",
+      )
+      .run(machineId, target, url, expiresAt);
+  }
+
+  /** Whether `target` holds a link to the machine at its current address with a week or more left. */
+  private fresh(row: MachineRow, target: LinkTarget) {
+    const link = this.stored(row.id, target.name);
+    return link !== undefined && link.url === this.linkUrl(row, target) && link.expiresAt - Date.now() > RENEW_BEFORE_MS;
+  }
+
+  /** Links a running machine into every target that lacks a fresh link; `force` links them all again. */
+  async ensureLinked(row: MachineRow, force = false): Promise<LinkResult[]> {
+    if (row.state !== "running" || !row.environmentId) return [];
+    const results: LinkResult[] = [];
+    for (const target of this.targets) {
+      if (!force && this.fresh(row, target)) continue;
+      try {
+        await this.linkInto(row, target, force);
+        results.push({ target: target.name, ok: true });
+      } catch (error) {
+        log("hub.link_failed", { id: row.id, target: target.name, error: errorMessage(error) });
+        results.push({ target: target.name, ok: false, error: errorMessage(error) });
+      }
     }
-    const { links } = await t3Call(hub.url, hub.token, "peerLinks.list", {});
+    return results;
+  }
+
+  private async linkInto(row: MachineRow, target: LinkTarget, force: boolean) {
+    const url = this.linkUrl(row, target);
+    if (!this.linksEnabled.has(target.name)) {
+      // Links need the setting on at both ends (Settings → Labs); machines have it from provisioning.
+      await t3Call(target.url, target.token, "server.updateSettings", { patch: { linkedEnvironmentsEnabled: true } });
+      this.linksEnabled.add(target.name);
+    }
+    const { links } = await t3Call(target.url, target.token, "peerLinks.list", {});
     const existing = (links ?? []).find((l: Json) => l.environmentId === row.environmentId);
     const existingExpiry = existing?.expiresAt ? Date.parse(existing.expiresAt) : 0;
-    if (existingExpiry - Date.now() > RENEW_BEFORE_MS) {
-      this.machines.store.updateMachine(row.id, { linkExpiresAt: existingExpiry });
+    const existingUrls: string[] = Array.isArray(existing?.urls) ? existing.urls : [];
+    if (!force && existingUrls[0] === url && existingExpiry - Date.now() > RENEW_BEFORE_MS) {
+      this.remember(row.id, target.name, url, existingExpiry);
       return;
     }
     const upstream = this.upstream(row);
     const res = await fetch(`${upstream.url}/api/auth/pairing-token`, {
       method: "POST",
       headers: { authorization: `Bearer ${upstream.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ label: "tender link", scopes: LINK_SCOPES }),
+      body: JSON.stringify({ label: `tender link (${target.name})`, scopes: LINK_SCOPES }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`pairing token: HTTP ${res.status}`);
     const { credential } = (await res.json()) as { credential: string };
-    const link = await t3Call(hub.url, hub.token, "peerLinks.link", {
-      url: this.proxyUrl(row),
+    const link = await t3Call(target.url, target.token, "peerLinks.link", {
+      url,
       pairingCode: credential,
       access: LINK_ACCESS,
       // No expectedEnvironmentId: T3 then refuses loopback addresses outright. Checked below instead.
       expectedLabel: row.name,
     });
     if (link?.environmentId && link.environmentId !== row.environmentId) {
-      await t3Call(hub.url, hub.token, "peerLinks.unlink", { environmentId: link.environmentId }).catch(() => {});
-      throw new Error(`${this.proxyUrl(row)} answered as another environment`);
+      await t3Call(target.url, target.token, "peerLinks.unlink", { environmentId: link.environmentId }).catch(() => {});
+      throw new Error(`${url} answered as another environment`);
     }
     const expiresAt = link?.expiresAt ? Date.parse(link.expiresAt) : Date.now() + 30 * 24 * 60 * 60_000;
-    this.machines.store.updateMachine(row.id, { linkExpiresAt: expiresAt });
-    log("hub.linked", { id: row.id, name: row.name, expiresAt: new Date(expiresAt).toISOString() });
+    this.remember(row.id, target.name, url, expiresAt);
+    log("hub.linked", { id: row.id, name: row.name, target: target.name, url, expiresAt: new Date(expiresAt).toISOString() });
   }
 
   private readonly linking = new Set<string>();
-  /** Turned on once per run (Settings → Labs → linked environments); idempotent in T3. */
-  private linksEnabled = false;
+  /** Targets with linked environments turned on this run (Settings → Labs); idempotent in T3. */
+  private readonly linksEnabled = new Set<string>();
+  private readonly lastAttempt = new Map<string, number>();
 
-  /** Links in the background; a failure is logged and retried on the machine's next change. */
+  /**
+   * Links in the background; a target that failed (a laptop that was off) is tried again after
+   * 10 minutes, on the machine's next change or the periodic sweep.
+   */
   linkSoon(row: MachineRow) {
-    if (!this.enabled || row.state !== "running" || this.linking.has(row.id)) return;
-    if (row.linkExpiresAt !== null && row.linkExpiresAt - Date.now() > RENEW_BEFORE_MS) return;
-    const last = this.lastAttempt.get(row.id) ?? 0;
-    if (Date.now() - last < 10 * 60_000) return;
-    this.lastAttempt.set(row.id, Date.now());
+    if (row.state !== "running" || !row.environmentId || this.linking.has(row.id)) return;
+    const due = this.targets.filter((t) => !this.fresh(row, t) && Date.now() - (this.lastAttempt.get(`${row.id}:${t.name}`) ?? 0) >= 10 * 60_000);
+    if (due.length === 0) return;
+    for (const t of due) this.lastAttempt.set(`${row.id}:${t.name}`, Date.now());
     this.linking.add(row.id);
     void this.ensureLinked(row)
       .catch((error) => log("hub.link_failed", { id: row.id, error: errorMessage(error) }))
       .finally(() => this.linking.delete(row.id));
   }
-  private readonly lastAttempt = new Map<string, number>();
 
+  /** Removes the machine from every target; one that cannot be reached keeps a link that expires. */
   async unlink(row: MachineRow) {
-    if (!this.enabled || !row.environmentId) return;
-    const hub = this.hub();
-    await t3Call(hub.url, hub.token, "peerLinks.unlink", { environmentId: row.environmentId }).catch((error) =>
-      log("hub.unlink_failed", { id: row.id, error: errorMessage(error) }),
-    );
+    if (!row.environmentId) return;
+    for (const target of this.targets) {
+      await t3Call(target.url, target.token, "peerLinks.unlink", { environmentId: row.environmentId }).catch((error) =>
+        log("hub.unlink_failed", { id: row.id, target: target.name, error: errorMessage(error) }),
+      );
+    }
   }
 
   /** The hub's live projects that have a git remote, pinned first, then most recently used. */

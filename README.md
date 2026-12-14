@@ -8,7 +8,8 @@ Each machine is a boat sandbox running T3 Code. tender gives every machine a sta
 - **Using it wakes it.** Sending a message, opening a terminal or anything else that needs the machine resumes it in a second or two. A message sent to a sleeping machine is accepted at once and delivered as it wakes.
 - **The machine decides when to sleep.** A watchdog on the machine stops it once no agent works and nobody used it for a few minutes, so work finishes even when tender is down.
 - **Scheduled work runs.** tender wakes a machine ahead of T3's automations and resumes, and before boat would drop a stopped disk (14 days).
-- **Agents can use it.** Machines are linked into the T3 server on tender's computer, so its agents can delegate work to them, and hub projects can be cloned onto a machine with their `.env` files.
+- **Agents can use it.** Machines are linked into the T3 server on tender's computer and, with `TENDER_LINK_PEERS`, into the T3 servers on your other computers, so their agents can delegate work to them. Hub projects can be cloned onto a machine with their `.env` files.
+- **One-click connect.** On any computer a machine is linked into, **Connect to interact** on one of its threads pairs that app with the machine through tender, without a pairing code and without waking it.
 
 ## How it works
 
@@ -39,6 +40,7 @@ T3 Code ──http/ws──> tender proxy (one port per machine) ──https/wss
    - `netbird-setup-key`: a reusable, ephemeral setup key whose group may reach only ccs-remote's port (optional).
    - `ccs-token`: the ccs-remote API key (optional).
    - `hub-token`: a session on the hub T3 (optional; see `.env.example` for the scopes).
+   - `peer-<name>-token`: a session on each T3 server in `TENDER_LINK_PEERS` (optional; same file for the scopes).
    - `copilot-token`: a GitHub token with Copilot access, for Copilot on machines (optional).
    - `machine-env`: extra `KEY=VALUE` lines for T3 on every machine (optional).
    - `api-token`: created by `make secrets`.

@@ -31,8 +31,6 @@ export interface MachineRow {
   lastSleepAt: number | null;
   nextDueAt: number | null;
   lastError: string | null;
-  /** Hub link token expiry (ms), when linked to the mini PC's T3. */
-  linkExpiresAt: number | null;
   /** Capture the proxy trusts: the manifest sequence acked before the stop. */
   captureSequence: number | null;
   captureConfirmed: number;
@@ -91,6 +89,21 @@ const MIGRATIONS: string[] = [
      last_error TEXT
    )`,
   `CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // One row per T3 server a machine is linked into (the hub and each peer PC).
+  `CREATE TABLE links (
+     machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+     target TEXT NOT NULL,
+     url TEXT NOT NULL,
+     expires_at INTEGER NOT NULL,
+     PRIMARY KEY (machine_id, target)
+   );
+   ALTER TABLE machines DROP COLUMN link_expires_at;`,
+  // Tokens the machine issued to linking T3 servers, seen on their way through the proxy.
+  `CREATE TABLE link_tokens (
+     token_hash TEXT PRIMARY KEY,
+     machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+     created_at INTEGER NOT NULL
+   )`,
 ];
 
 const COLUMNS: Record<keyof MachineRow, string> = {
@@ -112,7 +125,6 @@ const COLUMNS: Record<keyof MachineRow, string> = {
   lastSleepAt: "last_sleep_at",
   nextDueAt: "next_due_at",
   lastError: "last_error",
-  linkExpiresAt: "link_expires_at",
   captureSequence: "capture_sequence",
   captureConfirmed: "capture_confirmed",
 };

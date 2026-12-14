@@ -92,9 +92,8 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   router.add("POST", "/machines/:id/link", async ({ params }) => {
     const row = machines.get(params.id!);
     if (row.state !== "running") throw new HttpError(409, "wake the machine first", "not_running");
-    machines.store.updateMachine(row.id, { linkExpiresAt: null });
-    await hub.ensureLinked(machines.get(row.id));
-    return machines.view(machines.get(row.id));
+    const links = await hub.ensureLinked(row, true);
+    return { ...machines.view(machines.get(row.id)), links };
   });
 
   router.add("DELETE", "/machines/:id", async ({ params }) => {

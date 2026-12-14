@@ -15,7 +15,7 @@ services:
     ports:
       - "${TENDER_BIND_IP:?set TENDER_BIND_IP in .env}:${TENDER_API_PORT:-47790}:${TENDER_API_PORT:-47790}"
       - "${TENDER_BIND_IP}:${TENDER_PROXY_PORTS:-47800-47819}:${TENDER_PROXY_PORTS:-47800-47819}"
-      # Loopback too: the hub T3 on this computer links machines over loopback (T3 refuses plain http elsewhere).
+      # Loopback too: without HTTPS the hub T3 on this computer links machines over loopback (T3 refuses plain http elsewhere).
       - "127.0.0.1:${TENDER_PROXY_PORTS:-47800-47819}:${TENDER_PROXY_PORTS:-47800-47819}"
       # HTTPS for every machine at <name>.${TENDER_HTTPS_DOMAIN}; only listened on when that is set.
       - "${TENDER_BIND_IP}:${TENDER_HTTPS_PORT:-443}:8443"
