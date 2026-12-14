@@ -1,3 +1,5 @@
+<img src="web/public/favicon.svg" alt="tender logo: a small boat with lit windows" width="96" height="96">
+
 # tender
 
 **Cloud machines for T3 Code that sleep when you stop and wake up when you type.**
