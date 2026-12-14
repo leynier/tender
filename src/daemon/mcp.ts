@@ -6,6 +6,7 @@ import type { Router } from "./router.ts";
 import { HttpError, readJson, sendJson } from "../shared/http.ts";
 import { errorMessage } from "../shared/log.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
+import { Jobs } from "./jobs.ts";
 
 type Json = any;
 
@@ -14,7 +15,14 @@ interface Tool {
   description: string;
   inputSchema: Json;
   run: (args: Json) => Promise<unknown> | unknown;
+  /** Slow tools: how long to wait before answering with a job for wait_for_job. */
+  waitMs?: number;
+  /** What a pending answer adds, such as the machine being created. */
+  pending?: (args: Json) => unknown;
 }
+
+// MCP clients give up on a tool call after about a minute; slow tools answer well before that.
+const SLOW_WAIT_MS = 40_000;
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 
@@ -33,6 +41,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
         },
       },
       run: ({ project, size, reason }) => placement.acquire({ project, size, reason }),
+      waitMs: SLOW_WAIT_MS,
     },
     {
       name: "machine_costs",
@@ -55,7 +64,8 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "create_machine",
-      description: "Create a machine: a boat sandbox running T3 Code with Claude and Codex through ccs-remote. Takes about a minute. Returns a pairing URL for T3 Code.",
+      description:
+        "Create a machine: a boat sandbox running T3 Code with Claude and Codex through ccs-remote. Answers in a few seconds with the machine still creating and a job; it is ready in about a minute, and wait_for_job with that job returns the machine and its pairing URL. Several machines can be created at once.",
       inputSchema: {
         type: "object",
         properties: { name: { type: "string", description: "lowercase letters, digits and dashes" }, size: { type: "string", enum: ["small", "default", "large", "xlarge"] } },
@@ -65,12 +75,21 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
         const row = await machines.create(name, size);
         return { machine: machines.view(row), pairing: pairing(row.id) };
       },
+      waitMs: 2000,
+      pending: ({ name }) => {
+        try {
+          return { machine: machines.view(machines.get(name)) };
+        } catch {
+          return {};
+        }
+      },
     },
     {
       name: "wake_machine",
       description: "Wake a sleeping machine and wait until T3 answers on it.",
       inputSchema: { type: "object", properties: machineArg, required: ["machine"] },
       run: async ({ machine }) => machines.view(await machines.wake(machine, "mcp: wake_machine")),
+      waitMs: SLOW_WAIT_MS,
     },
     {
       name: "sleep_machine",
@@ -89,6 +108,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
       description: "Move a machine to another size. Refused while an agent works on it.",
       inputSchema: { type: "object", properties: { ...machineArg, size: { type: "string", enum: ["small", "default", "large", "xlarge"] } }, required: ["machine", "size"] },
       run: async ({ machine, size }) => machines.view(await machines.resize(machine, size)),
+      waitMs: SLOW_WAIT_MS,
     },
     {
       name: "pair_machine",
@@ -119,6 +139,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
       description: "Add a hub project to a machine, as T3 Code's \"Add to another machine\" does: cloned over HTTPS there, with its .env files. Returns once cloned.",
       inputSchema: { type: "object", properties: { ...machineArg, project: { type: "string", description: "Project id, name or path on the hub" } }, required: ["machine", "project"] },
       run: ({ machine, project }) => hub.addProject(machine, project),
+      waitMs: SLOW_WAIT_MS,
     },
     {
       name: "delete_machine",
@@ -131,8 +152,26 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
         return { ok: true };
       },
     },
+    {
+      name: "wait_for_job",
+      description: "Wait for a slow tool's result: tools that are still working after their wait answer with pending and a job. Waits up to 40 seconds; call it again while it answers pending.",
+      inputSchema: { type: "object", properties: { job: { type: "string" } }, required: ["job"] },
+      run: ({ job }) => collect(job, SLOW_WAIT_MS),
+    },
   ];
   void proxies;
+
+  const jobs = new Jobs();
+  const collect = async (job: string, ms: number, pending?: () => unknown) => {
+    const outcome = await jobs.wait(job, ms);
+    if (!outcome) return { pending: true, job, message: "Still working: call wait_for_job with this job for the result.", ...(pending?.() as object) };
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  };
+  const call = (tool: Tool, args: Json) => {
+    if (tool.waitMs === undefined) return tool.run(args);
+    return collect(jobs.start(() => tool.run(args)), tool.waitMs, tool.pending && (() => tool.pending!(args)));
+  };
 
   router.add("POST", "/mcp", async ({ req, res }) => {
     const message = await readJson<Json>(req);
@@ -155,7 +194,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
           const tool = tools.find((t) => t.name === m.params?.name);
           if (!tool) return err(-32602, `unknown tool ${m.params?.name}`);
           try {
-            const result = await tool.run(m.params?.arguments ?? {});
+            const result = await call(tool, m.params?.arguments ?? {});
             return ok({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
           } catch (error) {
             const message = error instanceof HttpError ? error.message : errorMessage(error);

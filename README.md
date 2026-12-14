@@ -75,7 +75,7 @@ Run them with `docker compose exec tender tender ...` on the host, or from any c
 
 **Web panel.** On the private network, open `http://<host>:3001/` (no token; anyone who reaches `TENDER_BIND_IP` can use it). It is also at `/panel/` on the API port, or `https://panel.<domain>/panel/` with HTTPS, where it asks for the API token.
 
-**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `acquire_machine`, `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
+**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `acquire_machine`, `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`, `wait_for_job`. Slow tools (creating, acquiring, waking, resizing, adding a project) answer within 40 seconds, before MCP clients give up, with a job that `wait_for_job` collects; `create_machine` answers in seconds, so several machines are created at once.
 
 ## How it works
 
