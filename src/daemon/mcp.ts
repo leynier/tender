@@ -18,8 +18,22 @@ interface Tool {
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 
-export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs }: ApiDeps) {
+export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs, placement }: ApiDeps) {
   const tools: Tool[] = [
+    {
+      name: "acquire_machine",
+      description:
+        "Get a boat machine to run work on: call this before delegate_task instead of picking or creating machines yourself. tender picks a machine with a free agent slot (one that already has the project first, awake before asleep), wakes it, links it into your T3 Code, clones the project onto it when needed, and creates a new machine only when every one is full and the machine limit allows. Returns environmentId and projectId to pass as delegate_task's target. Call it once per piece of work you delegate, so work spreads over machines.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: { type: "string", description: "Project on the mini PC's T3 (name, id or repository, see list_hub_projects) that the work needs" },
+          size: { type: "string", enum: ["small", "default", "large", "xlarge"], description: "Smallest machine size that fits the work (default: default)" },
+          reason: { type: "string", description: "What the work is, shown in the machine's wake log" },
+        },
+      },
+      run: ({ project, size, reason }) => placement.acquire({ project, size, reason }),
+    },
     {
       name: "machine_costs",
       description:

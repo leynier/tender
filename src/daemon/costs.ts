@@ -161,6 +161,12 @@ export class Costs {
       .all(row.id, days) as { day: string; seconds: number; dollars: number }[];
   }
 
+  /** Whether today's spend for all machines is past the daily budget. */
+  totalOverBudget(): boolean {
+    const report = this.report;
+    return report !== null && report.day === utcDay(new Date()) && report.budget.overBudget;
+  }
+
   /** Whether a new keep-awake hold on `row` would go past a budget today. */
   overBudget(row: MachineRow): string | null {
     const report = this.report;

@@ -11,6 +11,8 @@ const HELP = `tender: sleep-aware T3 Code machines on boat.dev
 
 Usage: tender <command> [args]
 
+  acquire [--project P] [--size S]
+                                  The machine to send work to: picks one with room or creates one
   ls [--costs]                    List machines; --costs adds today's and this month's spend
   new <name> [--size default]     Create a machine (about a minute) and print its pairing link
   pair <machine>                  Print a one-time pairing link (15 minutes)
@@ -132,6 +134,7 @@ async function main() {
       code: { type: "string" },
       forget: { type: "boolean" },
       costs: { type: "boolean" },
+      project: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -262,6 +265,13 @@ async function main() {
       if (!values.yes) throw new Error(`deleting ${a} removes its disk and chats for good; pass --yes`);
       await call("DELETE", `/machines/${m(a)}`);
       return console.log(`Deleted ${a}.`);
+    }
+    case "acquire": {
+      const out = await call("POST", "/acquire", { project: values.project, size: values.size });
+      if (values.json) return print(out);
+      console.log(`${out.reason}.`);
+      console.log(`environmentId ${out.environmentId}${out.projectId ? `, projectId ${out.projectId}` : ""}`);
+      return;
     }
     case "panel": {
       const { panelUrl, tokenPanelUrl } = await call("GET", "/version");

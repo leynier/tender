@@ -115,6 +115,16 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (machine_id, day)
    );
    ALTER TABLE machines ADD COLUMN daily_budget REAL;`,
+  // Hub projects tender cloned onto a machine, so placement can send work where the code is.
+  `CREATE TABLE machine_projects (
+     machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+     hub_project TEXT NOT NULL,
+     project_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     repository TEXT,
+     added_at INTEGER NOT NULL,
+     PRIMARY KEY (machine_id, hub_project)
+   )`,
 ];
 
 const COLUMNS: Record<keyof MachineRow, string> = {

@@ -23,6 +23,7 @@ tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev
 - **HTTPS for every machine.** With a domain set, each machine answers at `https://<name>.<domain>` with a wildcard certificate that renews daily, so app.t3.codes can pair with it.
 - **Web panel.** Every CLI action from a desktop or a phone, pairing QR codes, and a wake log with the cost of each wake. Dark, built with Vite, React, Tailwind CSS and shadcn/ui.
 - **Costs and budgets.** Spend per machine today and this month, the total including deleted machines, the plan hours left, and the cost of each wake. Daily budgets per machine and in total drop keep-awake holds once spent; a working agent is never stopped.
+- **Agents place their own work.** `acquire_machine` hands an agent the machine to delegate to: one with a free agent slot (where the project already is, awake before asleep), woken, linked and with the project cloned, or a new one when every machine is full and `TENDER_MAX_MACHINES` allows. Slots per size: small 1, default 2, large 4, xlarge 8.
 - **CLI, JSON API and MCP server.** Agents can create, wake, pair and budget machines themselves.
 - **Stays current with T3 Code.** A daily GitHub Action keeps one pull request open that moves the pinned T3 Code to the newest nightly and lists any new RPCs nobody has classified yet.
 
@@ -64,7 +65,7 @@ Run them with `docker compose exec tender tender ...` on the host, or from any c
 
 **Web panel.** On the private network, open `http://<host>:3001/` (no token; anyone who reaches `TENDER_BIND_IP` can use it). It is also at `/panel/` on the API port, or `https://panel.<domain>/panel/` with HTTPS, where it asks for the API token.
 
-**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
+**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `acquire_machine`, `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
 
 ## How it works
 

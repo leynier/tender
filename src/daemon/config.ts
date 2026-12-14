@@ -37,6 +37,8 @@ export interface Config {
   httpsPublicPort: number;
   certFile: string;
   keyFile: string;
+  /** Machines placement may have in all before it stops creating new ones. */
+  maxMachines: number;
   /** Dollars a day for every machine together; past it keep-awake holds are dropped. */
   dailyBudget: number | null;
   /** Idle time before a machine sleeps. */
@@ -105,6 +107,7 @@ export function loadConfig(): Config {
     certFile: process.env.TENDER_CERT_FILE || "/run/certs/cert.pem",
     keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
     dailyBudget: dollars("TENDER_DAILY_BUDGET"),
+    maxMachines: int("TENDER_MAX_MACHINES", 4),
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
   };

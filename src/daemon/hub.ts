@@ -213,6 +213,13 @@ export class Hub {
    * Adds a hub project to a machine: cloned over HTTPS on the machine (progress shows in T3 Code),
    * then the env files written in. Returns the files that could not be copied, with the reason.
    */
+  /** The hub project `ref` names (id, name, path or repository), or a 404. */
+  async findProject(ref: string): Promise<HubProject> {
+    const project = (await this.projects()).find((p) => p.id === ref || p.name === ref || p.path === ref || p.repository === ref);
+    if (!project) throw new HttpError(404, `no project ${ref} with a git remote on the hub`, "project_not_found");
+    return project;
+  }
+
   async addProject(machine: string, projectRef: string): Promise<{ project: string; projectId: string; failed: string[] }> {
     const projects = await this.projects();
     const project = projects.find((p) => p.id === projectRef || p.name === projectRef || p.path === projectRef || p.repository === projectRef);
@@ -250,6 +257,11 @@ export class Hub {
       );
     }
     log("hub.project_added", { machine: row.name, project: project.name, files: files.files.length, failed: failed.length });
+    this.machines.store.db
+      .prepare(
+        "INSERT INTO machine_projects (machine_id, hub_project, project_id, name, repository, added_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id, hub_project) DO UPDATE SET project_id = excluded.project_id, added_at = excluded.added_at",
+      )
+      .run(row.id, project.id, projectId, project.name, project.repository, Date.now());
     return { project: project.name, projectId, failed };
   }
 
