@@ -107,6 +107,10 @@ node scripts/gen-rpc.mjs      # after moving vendor/t3code
 pnpm build                    # daemon, CLI, watchdog and web panel into dist/
 ```
 
+## Why "tender"
+
+A tender is the small boat that serves bigger ones anchored offshore: it carries people, messages and supplies between the shore and the ships, so a ship can stay at anchor instead of coming into port each time. That is the job here. Your machines are boats on [boat.dev](https://boat.dev), mostly at anchor, asleep and costing nothing; tender stays ashore on your own computer, carries your apps and their messages out to them, keeps watch while they sleep, and wakes one only when there is work for it. To tend is also to look after something, and tender looks after the machines: when they sleep, what they cost and where new work goes.
+
 ## Credits
 
 The sleep-aware proxy, the RPC policies, the watchdog and the provisioning script are ported from [t3boat](https://github.com/paukraft/t3boat) by Pau Kraft (MIT). Its protocol notes made this possible.
