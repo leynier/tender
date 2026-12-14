@@ -127,4 +127,25 @@
   html {
     @apply font-sans;
     }
+  /* Everything that acts on a click shows the hand; a disabled control shows it cannot. */
+  button,
+  a[href],
+  select,
+  summary,
+  label:has(input[type="checkbox"]),
+  input[type="checkbox"],
+  [role="button"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="tab"] {
+    cursor: pointer;
+  }
+  button:disabled,
+  select:disabled,
+  [aria-disabled="true"],
+  [data-disabled] {
+    cursor: not-allowed;
+  }
 }
