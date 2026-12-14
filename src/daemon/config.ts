@@ -6,6 +6,8 @@ export interface Config {
   /** Address the API and the proxies listen on inside the container. */
   listenHost: string;
   apiPort: number;
+  /** The web panel's own port inside the container, trusted without a token. */
+  panelPort: number;
   /** Ports handed to machine proxies, one each. */
   proxyPorts: { first: number; last: number };
   /** Host clients use to reach the proxies and the API (the NetBird address or name). */
@@ -35,6 +37,8 @@ export interface Config {
   httpsPublicPort: number;
   certFile: string;
   keyFile: string;
+  /** Dollars a day for every machine together; past it keep-awake holds are dropped. */
+  dailyBudget: number | null;
   /** Idle time before a machine sleeps. */
   sleepAfterSecs: number;
   defaultSize: string;
@@ -60,6 +64,14 @@ const peers = (name: string) =>
       return { name: match[1]!.toLowerCase(), url: match[2]!.replace(/\/+$/, "") };
     });
 
+const dollars = (name: string) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`${name} must be a positive number of dollars`);
+  return value;
+};
+
 const range = (name: string, fallback: string) => {
   const raw = process.env[name] || fallback;
   const match = raw.match(/^(\d+)-(\d+)$/);
@@ -76,6 +88,7 @@ export function loadConfig(): Config {
   return {
     listenHost: process.env.TENDER_LISTEN_HOST || "0.0.0.0",
     apiPort: int("TENDER_API_PORT", 47790),
+    panelPort: int("TENDER_PANEL_LISTEN_PORT", 3001),
     proxyPorts: range("TENDER_PROXY_PORTS", "47800-47819"),
     publicHost,
     linkHost: process.env.TENDER_LINK_HOST || "127.0.0.1",
@@ -91,6 +104,7 @@ export function loadConfig(): Config {
     httpsPublicPort: int("TENDER_HTTPS_PORT", 443),
     certFile: process.env.TENDER_CERT_FILE || "/run/certs/cert.pem",
     keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
+    dailyBudget: dollars("TENDER_DAILY_BUDGET"),
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
   };

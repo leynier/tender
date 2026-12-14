@@ -4,3 +4,4 @@ dist
 vendor/t3code
 .env
 secrets
+web/node_modules

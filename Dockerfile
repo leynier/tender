@@ -3,10 +3,12 @@ FROM node:24-slim AS build
 WORKDIR /src
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY web/package.json ./web/
 RUN pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY scripts ./scripts
 COPY src ./src
+COPY web ./web
 ARG TENDER_COMMIT=unknown
 RUN TENDER_COMMIT=$TENDER_COMMIT node scripts/build.mjs \
  && pnpm install --frozen-lockfile --prod

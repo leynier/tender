@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { Plus, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Toaster } from "@/components/ui/sonner";
+import {
+  AntigravityDialog,
+  BudgetDialog,
+  CreateDialog,
+  DeleteDialog,
+  ForgetAntigravityDialog,
+  KeepAwakeDialog,
+  PairDialog,
+  ProjectDialog,
+  ResizeDialog,
+  SleepDialog,
+  type DialogKind,
+  type DialogState,
+  type Runner,
+} from "@/components/dialogs";
+import { MachineCard } from "@/components/machine-card";
+import { api, machinePath, onUnauthorized, readToken, saveToken } from "@/lib/api";
+import { money } from "@/lib/format";
+import type { CostReport, Machine, Pairing } from "@/lib/types";
+
+function Login({ onSignedIn }: { onSignedIn: () => void }) {
+  const [token, setToken] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!token.trim()) return;
+    saveToken(token.trim());
+    onSignedIn();
+  };
+  return (
+    <main className="mx-auto grid min-h-svh max-w-sm place-items-center px-4">
+      <Card className="w-full">
+        <CardHeader>
+          <CardTitle className="text-2xl">tender</CardTitle>
+          <CardDescription>Paste tender's API token. It stays in this browser. On the mini PC, `tender panel` prints a link that fills it in.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} className="grid gap-3">
+            <Label htmlFor="token">API token</Label>
+            <Input id="token" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} required />
+            <Button type="submit">Open the panel</Button>
+          </form>
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
+
+function Stat({ label, value, note, warn }: { label: string; value: string; note?: string; warn?: boolean }) {
+  return (
+    <Card size="sm" className="gap-1">
+      <CardHeader>
+        <CardDescription>{label}</CardDescription>
+        <p className={`text-2xl font-semibold tabular-nums ${warn ? "text-destructive" : ""}`}>{value}</p>
+      </CardHeader>
+      {note && (
+        <CardContent>
+          <p className="text-xs text-muted-foreground">{note}</p>
+        </CardContent>
+      )}
+    </Card>
+  );
+}
+
+export function App() {
+  const [needsToken, setNeedsToken] = useState(false);
+  const [machines, setMachines] = useState<Machine[] | null>(null);
+  const [costs, setCosts] = useState<CostReport | null>(null);
+  const [version, setVersion] = useState<{ version: string; t3: string } | null>(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const off = onUnauthorized(() => setNeedsToken(true));
+    return () => void off();
+  }, []);
+
+  const loadMachines = useCallback(async () => {
+    try {
+      const [list, v] = await Promise.all([api<{ machines: Machine[] }>("GET", "/machines"), api<{ version: string; t3: string }>("GET", "/version")]);
+      setMachines(list.machines);
+      setVersion(v);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 401) toast.error(`Could not reach tender: ${(e as Error).message}`, { id: "reach" });
+    }
+  }, []);
+  const loadCosts = useCallback(async (fresh = false) => {
+    try {
+      setCosts(await api<CostReport>("GET", fresh ? "/costs?fresh" : "/costs"));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (needsToken) return;
+    void loadMachines();
+    void loadCosts();
+    const machinesTimer = setInterval(() => !document.hidden && void loadMachines(), 10_000);
+    const costsTimer = setInterval(() => !document.hidden && void loadCosts(), 60_000);
+    return () => {
+      clearInterval(machinesTimer);
+      clearInterval(costsTimer);
+    };
+  }, [needsToken, loadMachines, loadCosts]);
+
+  const close = useCallback(() => setDialog(null), []);
+  const open = useCallback((kind: DialogKind, machine?: Machine) => setDialog({ kind, machine }), []);
+
+  const run: Runner = useCallback(
+    (machine, label, fn, done) => {
+      setBusy((b) => new Set(b).add(machine.name));
+      void (async () => {
+        const id = toast.loading(`${label}: ${machine.name}…`);
+        try {
+          await fn();
+          toast.success(done ?? `${label} done`, { id });
+        } catch (e) {
+          toast.error(`${label}: ${(e as Error).message}`, { id });
+        } finally {
+          setBusy((b) => {
+            const next = new Set(b);
+            next.delete(machine.name);
+            return next;
+          });
+          await loadMachines();
+          setRefreshKey((k) => k + 1);
+          void loadCosts();
+        }
+      })();
+    },
+    [loadMachines, loadCosts],
+  );
+
+  const pair = useCallback(async (machine: Machine) => {
+    try {
+      setDialog({ kind: "pair", machine, pairing: await api<Pairing>("POST", machinePath(machine.name, "/pairing")) });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  }, []);
+
+  if (needsToken)
+    return (
+      <>
+        <Login
+          onSignedIn={() => {
+            setNeedsToken(false);
+          }}
+        />
+        <Toaster />
+      </>
+    );
+
+  const awake = machines?.filter((m) => m.state === "running" || m.state === "draining").length ?? 0;
+  const asleep = machines?.filter((m) => m.state === "sleeping").length ?? 0;
+  const a = costs?.account;
+  const hoursLeft =
+    a?.trialHoursRemaining !== null && a?.trialHoursRemaining !== undefined
+      ? { value: `${a.trialHoursRemaining}h`, note: "Free trial compute left" }
+      : a?.includedHoursRemaining !== null && a?.includedHoursRemaining !== undefined
+        ? { value: `${a.includedHoursRemaining.toFixed(0)}h`, note: `of ${a.includedHours?.toFixed(0)}h in your plan, until ${new Date(a.periodEnd!).toLocaleDateString()}` }
+        : { value: "–", note: undefined };
+
+  return (
+    <div className="min-h-svh">
+      <main className="mx-auto grid max-w-5xl gap-6 px-4 py-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight">tender</h1>
+            <p className="text-sm text-muted-foreground">
+              {machines === null
+                ? "Loading machines…"
+                : machines.length === 0
+                  ? "No machines yet."
+                  : `${awake} awake, ${asleep} asleep. Machines sleep on their own when nobody uses them.`}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void loadCosts(true).then(() => toast.success("Costs refreshed from boat"))}>
+              <RefreshCw /> Refresh costs
+            </Button>
+            <Button onClick={() => open("create")}>
+              <Plus /> New machine
+            </Button>
+          </div>
+        </header>
+
+        <section className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Spend">
+          <Stat label="Spent today" value={money(costs?.total.today)} warn={costs?.budget.overBudget} note={costs?.budget.daily ? `Budget $${costs.budget.daily} a day` : "All machines, UTC day"} />
+          <Stat label={`Spent in ${costs ? new Date(`${costs.month}-01T00:00:00Z`).toLocaleDateString(undefined, { month: "long", timeZone: "UTC" }) : "this month"}`} value={money(costs?.total.month)} note="Deleted machines included" />
+          <Stat label="Machine hours left" value={hoursLeft.value} note={hoursLeft.note} />
+          <Stat label="Machines" value={machines ? String(machines.length) : "–"} note={`${awake} awake now`} />
+        </section>
+
+        <section className="grid gap-3" aria-label="Machines">
+          {machines === null ? (
+            <>
+              <Skeleton className="h-28 w-full" />
+              <Skeleton className="h-28 w-full" />
+            </>
+          ) : machines.length === 0 ? (
+            <Card>
+              <CardContent className="grid justify-items-start gap-3 py-6">
+                <p className="text-muted-foreground">Create a machine to run T3 Code on boat.dev. It is linked into your T3 apps and sleeps when nobody uses it.</p>
+                <Button onClick={() => open("create")}>
+                  <Plus /> New machine
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            machines.map((m) => (
+              <MachineCard
+                key={m.id}
+                machine={m}
+                cost={costs?.machines.find((c) => c.name === m.name)}
+                busy={busy.has(m.name)}
+                refreshKey={refreshKey}
+                open={open}
+                pair={(machine) => void pair(machine)}
+                run={run}
+              />
+            ))
+          )}
+        </section>
+
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-xs text-muted-foreground">
+          <span>{version ? `tender ${version.version}, T3 ${version.t3}` : ""}</span>
+          <div className="flex gap-2">
+            <Button variant="ghost" size="sm" onClick={() => open("forget-antigravity")}>
+              Stop sharing the Antigravity sign-in
+            </Button>
+            {readToken() && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  saveToken(null);
+                  setNeedsToken(true);
+                }}
+              >
+                Sign out
+              </Button>
+            )}
+          </div>
+        </footer>
+      </main>
+
+      {dialog?.kind === "create" && (
+        <CreateDialog
+          onClose={close}
+          onCreated={(machine, pairing) => {
+            void loadMachines();
+            void loadCosts();
+            setDialog({ kind: "pair", machine, pairing });
+          }}
+        />
+      )}
+      {dialog?.kind === "pair" && dialog.machine && dialog.pairing && <PairDialog machine={dialog.machine} pairing={dialog.pairing} onClose={close} />}
+      {dialog?.kind === "sleep" && dialog.machine && <SleepDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "keep" && dialog.machine && <KeepAwakeDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "resize" && dialog.machine && <ResizeDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "budget" && dialog.machine && (
+        <BudgetDialog
+          machine={dialog.machine}
+          onClose={close}
+          onSaved={() => {
+            void loadMachines();
+            void loadCosts(true);
+          }}
+        />
+      )}
+      {dialog?.kind === "project" && dialog.machine && <ProjectDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "antigravity" && dialog.machine && <AntigravityDialog machine={dialog.machine} onClose={close} />}
+      {dialog?.kind === "delete" && dialog.machine && <DeleteDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "forget-antigravity" && <ForgetAntigravityDialog onClose={close} />}
+      <Toaster position="bottom-center" />
+    </div>
+  );
+}

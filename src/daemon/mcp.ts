@@ -18,8 +18,21 @@ interface Tool {
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 
-export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub }: ApiDeps) {
+export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs }: ApiDeps) {
   const tools: Tool[] = [
+    {
+      name: "machine_costs",
+      description:
+        "What machines cost on boat today and this month (UTC), per machine and in total (deleted machines included), the plan's remaining hours, and budgets. With machine, also each recent wake's cost.",
+      inputSchema: { type: "object", properties: machineArg },
+      run: async ({ machine }) => (machine ? { ...(await costs.get()), wakes: await costs.wakes(machine) } : costs.get()),
+    },
+    {
+      name: "set_machine_budget",
+      description: "Set a machine's daily budget in dollars (null clears it). Past it, keep-awake holds are dropped so the machine can sleep; a running agent is never stopped.",
+      inputSchema: { type: "object", properties: { ...machineArg, dollars: { type: ["number", "null"] } }, required: ["machine"] },
+      run: ({ machine, dollars }) => machines.view(costs.setBudget(machine, dollars ?? null)),
+    },
     {
       name: "list_machines",
       description: "List tender machines on boat.dev with their state (running, sleeping, ...), size and what their watchdog reports.",

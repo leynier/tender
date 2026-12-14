@@ -3,6 +3,7 @@ import type { Monitor } from "./monitor.ts";
 import type { Router } from "./router.ts";
 import type { ProxyManager } from "./proxy/manager.ts";
 import type { Hub } from "./hub.ts";
+import type { Costs } from "./costs.ts";
 import { HttpError, readJson } from "../shared/http.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
@@ -13,11 +14,14 @@ export interface ApiDeps {
   pairing: (machineId: string) => { pairingUrl: string; appLink: string; httpsPairingUrl: string | null; expiresAt: string };
   proxies: ProxyManager;
   hub: Hub;
+  costs: Costs;
+  /** Where the web panel is served: its own port (no token) and behind the API token. */
+  panelUrls: { panelUrl: string | null; tokenPanelUrl: string };
 }
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
-export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub }: ApiDeps) {
-  router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION }));
+export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub, costs, panelUrls }: ApiDeps) {
+  router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION, ...panelUrls }));
 
   router.add("GET", "/machines", () => ({
     machines: machines.list().map((row) => machines.view(row, monitor.status(row.id))),
@@ -62,7 +66,18 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     return machines.view(await machines.reprovision(row));
   });
 
-  router.add("GET", "/machines/:id/wakes", ({ params }) => ({ wakes: machines.wakes(params.id!) }));
+  router.add("GET", "/machines/:id/wakes", async ({ params, url }) => ({
+    wakes: url.searchParams.has("costs") ? await costs.wakes(params.id!) : machines.wakes(params.id!),
+  }));
+
+  router.add("GET", "/costs", async ({ url }) => (url.searchParams.has("fresh") ? costs.refresh() : costs.get()));
+
+  router.add("GET", "/machines/:id/costs", ({ params }) => ({ days: costs.history(params.id!) }));
+
+  router.add("POST", "/machines/:id/budget", async ({ params, req }) => {
+    const body = await readJson<{ dollars?: number | null }>(req);
+    return machines.view(costs.setBudget(params.id!, body.dollars ?? null));
+  });
 
   router.add("GET", "/machines/:id/clients", ({ params }) => {
     const row = machines.get(params.id!);

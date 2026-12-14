@@ -60,7 +60,11 @@ docker compose exec tender tender signin dev antigravity   # then --code <code f
 
 Paste the pairing link in T3 Code: **Settings → Connections → Add environment**. The CLI works from any computer that reaches the API with `TENDER_API` and `TENDER_TOKEN`.
 
-The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
+**Web panel.** `tender panel` prints a link to the panel, which does everything the CLI does on a desktop or a phone: state, wakes and their cost, paired apps, pairing QR codes, and every action. It is at `https://panel.<TENDER_HTTPS_DOMAIN>/panel` (or `http://<host>:<api-port>/panel`) and asks for the API token, which stays in that browser.
+
+**Costs.** `tender ls --costs` shows what each machine spent today and this month, the total for every tender machine (deleted ones too) and the plan's remaining hours, all from boat's own meter. `tender wakes <machine> --costs` prices each wake. `tender budget <machine> <dollars>` and `TENDER_DAILY_BUDGET` set daily budgets: past one, keep-awake holds are dropped so idle machines sleep; a working agent is never stopped.
+
+The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
 
 ## Updating T3
 

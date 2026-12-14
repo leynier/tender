@@ -31,6 +31,8 @@ export interface MachineRow {
   lastSleepAt: number | null;
   nextDueAt: number | null;
   lastError: string | null;
+  /** Dollars a day past which the machine's keep-awake holds are dropped; null: no budget. */
+  dailyBudget: number | null;
   /** Capture the proxy trusts: the manifest sequence acked before the stop. */
   captureSequence: number | null;
   captureConfirmed: number;
@@ -104,6 +106,15 @@ const MIGRATIONS: string[] = [
      machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
      created_at INTEGER NOT NULL
    )`,
+  // boat's meter per machine and UTC day, refreshed by the cost poll.
+  `CREATE TABLE costs (
+     machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+     day TEXT NOT NULL,
+     seconds INTEGER NOT NULL,
+     dollars REAL NOT NULL,
+     PRIMARY KEY (machine_id, day)
+   );
+   ALTER TABLE machines ADD COLUMN daily_budget REAL;`,
 ];
 
 const COLUMNS: Record<keyof MachineRow, string> = {
@@ -125,6 +136,7 @@ const COLUMNS: Record<keyof MachineRow, string> = {
   lastSleepAt: "last_sleep_at",
   nextDueAt: "next_due_at",
   lastError: "last_error",
+  dailyBudget: "daily_budget",
   captureSequence: "capture_sequence",
   captureConfirmed: "capture_confirmed",
 };

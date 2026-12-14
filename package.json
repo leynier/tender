@@ -15,7 +15,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "gen:rpc": "node scripts/gen-rpc.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && pnpm --filter @tender/web typecheck",
     "test": "vitest run",
     "dev": "node --no-warnings src/daemon/main.ts"
   },

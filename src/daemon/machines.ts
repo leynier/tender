@@ -12,6 +12,8 @@ import { T3_VERSION } from "../policies/generated/rpc.ts";
 export const T3_PORT = 3773;
 export const WATCHDOG_PORT = 3774;
 const NAME_PATTERN = /^[a-z][a-z0-9-]{0,29}$/;
+/** Names whose HTTPS address tender serves itself: `panel.<domain>` is the web panel. */
+export const RESERVED_NAMES = new Set(["panel"]);
 const WAIT_RUNNING_MS = 5 * 60_000;
 const WAIT_T3_MS = 2 * 60_000;
 
@@ -46,7 +48,12 @@ export interface MachineView {
   lastSleepAt: string | null;
   nextDueAt: string | null;
   lastError: string | null;
+  /** Why it last woke (`tender wakes` has the whole log). */
+  lastWakeReason: string | null;
+  dailyBudget: number | null;
   proxyUrl: string;
+  /** The T3 servers it is linked into, with each link's expiry. */
+  links: { target: string; url: string; expiresAt: string }[];
   watchdog?: WatchdogStatus | null;
 }
 
@@ -106,7 +113,17 @@ export class Machines extends EventEmitter<MachineEvents> {
       lastSleepAt: iso(row.lastSleepAt),
       nextDueAt: iso(row.nextDueAt),
       lastError: row.lastError,
+      lastWakeReason:
+        (this.store.db.prepare("SELECT reason FROM wakes WHERE machine_id = ? ORDER BY at DESC LIMIT 1").get(row.id) as { reason: string } | undefined)?.reason ?? null,
+      dailyBudget: row.dailyBudget,
       proxyUrl: `http://${this.config.publicHost}:${row.port}`,
+      links: (
+        this.store.db.prepare("SELECT target, url, expires_at AS expiresAt FROM links WHERE machine_id = ? ORDER BY target").all(row.id) as {
+          target: string;
+          url: string;
+          expiresAt: number;
+        }[]
+      ).map((l) => ({ ...l, expiresAt: new Date(l.expiresAt).toISOString() })),
       ...(watchdog === undefined ? {} : { watchdog }),
     };
   }
@@ -143,6 +160,7 @@ export class Machines extends EventEmitter<MachineEvents> {
   /** Creates a sandbox, provisions T3 and the watchdog, and exposes both. About a minute. */
   async create(name: string, size: string = this.config.defaultSize): Promise<MachineRow> {
     if (!NAME_PATTERN.test(name)) throw new HttpError(400, "name: lowercase letters, digits and dashes, starting with a letter, up to 30", "bad_name");
+    if (RESERVED_NAMES.has(name)) throw new HttpError(400, `${name} is taken by tender itself (its web panel)`, "bad_name");
     if (!BOAT_SIZES.includes(size as BoatSize)) throw new HttpError(400, `size must be one of ${BOAT_SIZES.join(", ")}`, "bad_size");
     if (this.store.machine(name)) throw new HttpError(409, `a machine named ${name} exists`, "name_taken");
     const id = `m${randomBytes(5).toString("hex")}`;
@@ -165,6 +183,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       lastSleepAt: null,
       nextDueAt: null,
       lastError: null,
+      dailyBudget: null,
       captureSequence: null,
       captureConfirmed: 0,
     };
@@ -413,8 +432,13 @@ export class Machines extends EventEmitter<MachineEvents> {
     });
   }
 
+  /** Refuses a new keep-awake hold with the reason (a budget), or null to allow it. */
+  keepAwakeGuard: (row: MachineRow) => string | null = () => null;
+
   async keepAwake(idOrName: string, minutes: number | null): Promise<WatchdogStatus> {
     let row = this.get(idOrName);
+    const refused = minutes === 0 ? null : this.keepAwakeGuard(row);
+    if (refused) throw new HttpError(409, `${refused}; raise the budget to keep it awake`, "over_budget");
     if (row.state !== "running") row = await this.wake(row.id, "keep-awake");
     const watchdog = this.watchdog(row);
     if (!watchdog) throw new HttpError(409, "machine has no watchdog", "no_watchdog");

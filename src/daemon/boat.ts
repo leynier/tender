@@ -17,7 +17,24 @@ export interface Sandbox {
   ttlSeconds: number | null;
   archiveAfter: string | null;
   labels?: Record<string, string>;
-  cost?: Record<string, unknown>;
+  /** With `include=cost`: machine time this calendar month (UTC), at list price. */
+  cost?: { since: string; seconds: number; dollars: number };
+}
+
+export interface Usage {
+  seconds: number;
+  dollars: number;
+  running: boolean;
+}
+
+export interface BoatLimits {
+  accessTier?: string;
+  sandboxPlanKey?: string | null;
+  sandboxPlanDollars?: number | null;
+  wallet?: { balanceDollars?: number } | null;
+  planIncluded?: { vmHours: number; vmHoursRemaining: number; periodEnd: string } | null;
+  trialComputeCapSeconds?: number | null;
+  trialComputeUsedSeconds?: number | null;
 }
 
 export interface CommandResult {
@@ -92,18 +109,39 @@ export class Boat {
     return json as T;
   }
 
-  async list(): Promise<Sandbox[]> {
+  /** Every sandbox; `include: "cost"` adds each one's machine time this calendar month. */
+  async list(include?: string): Promise<Sandbox[]> {
     const all: Sandbox[] = [];
     let cursor: string | null = null;
     do {
       const page: { sandboxes: Sandbox[]; pageInfo?: { nextCursor: string | null } } = await this.call(
         "GET",
-        `/sandboxes?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        `/sandboxes?limit=100${include ? `&include=${encodeURIComponent(include)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
       );
       all.push(...page.sandboxes);
       cursor = page.pageInfo?.nextCursor ?? null;
     } while (cursor);
     return all;
+  }
+
+  /** Billable machine time of one sandbox in a window: boat's own meter, also after a delete. */
+  async usage(id: string, since: Date, until?: Date): Promise<Usage> {
+    const query = `since=${encodeURIComponent(since.toISOString())}${until ? `&until=${encodeURIComponent(until.toISOString())}` : ""}`;
+    const u = await this.call<Usage>("GET", `/sandboxes/${encodeURIComponent(id)}/usage?${query}`);
+    return { seconds: u.seconds, dollars: u.dollars, running: u.running };
+  }
+
+  /** Machine time of every sandbox with `label`, deleted ones included, from `since` (default: this month). */
+  async usageByLabel(label: string, value: string, since?: Date): Promise<{ seconds: number; dollars: number }> {
+    const query = `groupBy=${encodeURIComponent(`label:${label}`)}${since ? `&since=${encodeURIComponent(since.toISOString())}` : ""}`;
+    const res = await this.call<{ groups: { value: string | null; seconds: number; dollars: number }[] }>("GET", `/usage?${query}`);
+    const group = res.groups.find((g) => g.value === value);
+    return { seconds: group?.seconds ?? 0, dollars: group?.dollars ?? 0 };
+  }
+
+  /** The account's plan, included hours, wallet and trial allowance. */
+  limits(): Promise<BoatLimits> {
+    return this.call<BoatLimits>("GET", "/limits");
   }
 
   async get(id: string): Promise<Sandbox> {
@@ -211,13 +249,5 @@ export class Boat {
   }
   antigravityComplete(id: string, code: string): Promise<Record<string, unknown>> {
     return this.call("POST", `/sandboxes/${encodeURIComponent(id)}/ai-sign-in/antigravity/complete`, { code });
-  }
-
-  async limits(): Promise<Record<string, unknown>> {
-    return this.call("GET", "/limits");
-  }
-
-  async usage(id: string): Promise<Record<string, unknown>> {
-    return this.call("GET", `/sandboxes/${encodeURIComponent(id)}/usage`);
   }
 }

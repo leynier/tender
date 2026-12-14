@@ -1,4 +1,4 @@
-// Bundles the daemon, the CLI and the machine watchdog into dist/*.mjs.
+// Bundles the daemon, the CLI and the machine watchdog into dist/*.mjs, and the web panel into dist/panel.
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { readFileSync, cpSync, mkdirSync } from "node:fs";
@@ -37,5 +37,7 @@ await Promise.all([
   // Runs on machines with the Node that ships there: no dependencies, one file.
   build({ ...common, entryPoints: [join(root, "src/watchdog/main.ts")], outfile: join(root, "dist/watchdog.mjs") }),
 ]);
+// The web panel (Vite, React, Tailwind, shadcn/ui) into dist/panel.
+execFileSync("pnpm", ["--filter", "@tender/web", "build"], { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
 cpSync(join(root, "src/daemon/provision.sh"), join(root, "dist/provision.sh"));
 console.log(`built ${version}`);

@@ -11,7 +11,7 @@ const HELP = `tender: sleep-aware T3 Code machines on boat.dev
 
 Usage: tender <command> [args]
 
-  ls                              List machines
+  ls [--costs]                    List machines; --costs adds today's and this month's spend
   new <name> [--size default]     Create a machine (about a minute) and print its pairing link
   pair <machine>                  Print a one-time pairing link (15 minutes)
   wake <machine>                  Wake a sleeping machine
@@ -19,7 +19,8 @@ Usage: tender <command> [args]
   keep-awake <machine> [--hours N | --off]
                                   Keep a machine awake (no --hours: until it stops)
   resize <machine> <size>         small, default, large or xlarge
-  wakes <machine>                 What woke a machine, most recent first
+  wakes <machine> [--costs]       What woke a machine, most recent first; --costs adds each wake's cost
+  budget <machine> <dollars|off>  Daily budget: past it, keep-awake holds are dropped
   clients <machine>               Paired T3 Code clients
   revoke <machine> <client>       Revoke a paired client by the id 'clients' shows
   add-project <machine> <project> Copy a project (and its .env files) from the hub T3
@@ -32,6 +33,7 @@ Usage: tender <command> [args]
   reprovision <machine>           Re-apply provisioning on a running machine
   rm <machine> --yes              Delete a machine and its sandbox
   status                          Daemon health
+  panel                           Print the web panel's addresses
 
 Environment: TENDER_API (default http://127.0.0.1:47790), TENDER_TOKEN or TENDER_TOKEN_FILE.`;
 
@@ -83,6 +85,31 @@ function printPairing(p: Json) {
   console.log("Paste the URL in T3 Code: Settings → Connections → Add environment.");
 }
 
+/** Dollars with cents; a fraction of a cent shows as <$0.01. */
+function money(spend: Json): string {
+  if (!spend || spend.dollars === null || spend.dollars === undefined) return "-";
+  if (spend.dollars > 0 && spend.dollars < 0.01) return "<$0.01";
+  return `$${spend.dollars.toFixed(2)}`;
+}
+
+function duration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${(seconds / 3600).toFixed(1)}h`;
+}
+
+function costSummary(r: Json): string {
+  const lines = [`All tender machines (deleted ones too): today ${money(r.total.today)}, ${r.month} ${money(r.total.month)}.`];
+  if (r.budget.daily) lines.push(`Daily budget $${r.budget.daily}${r.budget.overBudget ? ": over it, keep-awake holds are dropped" : ""}.`);
+  const a = r.account;
+  if (a.trialHoursRemaining !== null) lines.push(`Free trial: ${a.trialHoursRemaining} compute hours left.`);
+  else if (a.includedHoursRemaining !== null) {
+    lines.push(`Plan ${a.plan ?? "?"}: ${a.includedHoursRemaining.toFixed(1)} of ${a.includedHours} included machine hours left until ${String(a.periodEnd).slice(0, 10)}.`);
+  }
+  if (a.walletDollars) lines.push(`Wallet: $${a.walletDollars.toFixed(2)}.`);
+  return lines.join("\n");
+}
+
 function describeWatchdog(w: Json): string {
   if (!w) return "";
   if (w.phase !== "active") return w.phase;
@@ -104,6 +131,7 @@ async function main() {
       json: { type: "boolean" },
       code: { type: "string" },
       forget: { type: "boolean" },
+      costs: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -119,6 +147,21 @@ async function main() {
   switch (command) {
     case "ls": {
       const { machines } = await call("GET", "/machines");
+      if (values.costs) {
+        const report = await call("GET", "/costs");
+        if (values.json) return print({ machines, costs: report });
+        const spend = (name: string) => report.machines.find((c: Json) => c.name === name);
+        if (machines.length) {
+          table([
+            ["NAME", "STATE", "SIZE", "TODAY", "MONTH", "BUDGET/DAY"],
+            ...machines.map((x: Json) => {
+              const c = spend(x.name);
+              return [x.name, x.state, x.size, money(c?.today), money(c?.month), x.dailyBudget ? `$${x.dailyBudget}${c?.overBudget ? " (over)" : ""}` : "-"];
+            }),
+          ]);
+        }
+        return console.log(costSummary(report));
+      }
       if (values.json) return print(machines);
       if (machines.length === 0) return console.log("No machines. Create one with: tender new <name>");
       table([
@@ -156,11 +199,22 @@ async function main() {
       return values.json ? print(out) : console.log(`${out.name} is ${out.size}, ${out.state}.`);
     }
     case "wakes": {
-      const { wakes } = await call("GET", `/machines/${m(a)}/wakes`);
+      const { wakes } = await call("GET", `/machines/${m(a)}/wakes${values.costs ? "?costs" : ""}`);
       if (values.json) return print(wakes);
       if (wakes.length === 0) return console.log("No wakes yet.");
-      table([["WHEN", "REASON", "OK", "MS"], ...wakes.map((w: Json) => [ago(w.at), w.reason, w.ok === null ? "…" : w.ok ? "yes" : "no", String(w.durationMs ?? "-")])]);
+      const ok = (w: Json) => (w.ok === null ? "…" : w.ok ? "yes" : "no");
+      if (values.costs) {
+        table([["WHEN", "REASON", "OK", "AWAKE", "COST"], ...wakes.map((w: Json) => [ago(w.at), w.reason, ok(w), w.seconds === null ? "-" : duration(w.seconds), money(w)])]);
+        return;
+      }
+      table([["WHEN", "REASON", "OK", "MS"], ...wakes.map((w: Json) => [ago(w.at), w.reason, ok(w), String(w.durationMs ?? "-")])]);
       return;
+    }
+    case "budget": {
+      const raw = need(b, "dollars or off");
+      const dollars = raw === "off" ? null : Number(raw);
+      const out = await call("POST", `/machines/${m(a)}/budget`, { dollars });
+      return console.log(out.dailyBudget ? `${a}: daily budget $${out.dailyBudget}.` : `${a}: no daily budget.`);
     }
     case "clients": {
       const out = await call("GET", `/machines/${m(a)}/clients`);
@@ -208,6 +262,12 @@ async function main() {
       if (!values.yes) throw new Error(`deleting ${a} removes its disk and chats for good; pass --yes`);
       await call("DELETE", `/machines/${m(a)}`);
       return console.log(`Deleted ${a}.`);
+    }
+    case "panel": {
+      const { panelUrl, tokenPanelUrl } = await call("GET", "/version");
+      if (panelUrl) console.log(`Web panel (no sign-in, from your private network):\n  ${panelUrl}`);
+      console.log(`${panelUrl ? "Over HTTPS" : "Web panel"} (the link holds the API token; do not share it):\n  ${tokenPanelUrl}#token=${encodeURIComponent(token())}`);
+      return;
     }
     case "status":
       return print(await call("GET", "/healthz", undefined, false));

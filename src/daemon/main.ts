@@ -12,6 +12,8 @@ import { ProxyManager } from "./proxy/manager.ts";
 import { registerMcp } from "./mcp.ts";
 import { Hub } from "./hub.ts";
 import { HttpsFront } from "./proxy/front.ts";
+import { Costs } from "./costs.ts";
+import { Panel, panelHandler } from "./panel.ts";
 import { bearer, safeEqual } from "../shared/http.ts";
 import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
@@ -34,6 +36,11 @@ machines.on("changed", (row) => hub.linkSoon(row));
 const linkSweep = setInterval(() => {
   for (const row of machines.list()) hub.linkSoon(row);
 }, 10 * 60_000);
+const costs = new Costs(machines, config.dailyBudget);
+machines.keepAwakeGuard = (row) => costs.overBudget(row);
+// boat's meter, every 5 minutes: daily totals, budgets, and a forgotten keep-awake the same day.
+const costSweep = setInterval(() => void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) })), 5 * 60_000);
+void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) }));
 const startedAt = Date.now();
 
 // A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
@@ -48,7 +55,19 @@ router.add(
   () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, antigravitySignInKept: machines.hasAntigravitySignIn(), uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
   { public: true },
 );
-const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub };
+// The web panel: at /panel/ here (it asks for the API token), and at / on its own port.
+const panel = new Panel(new URL("panel/", assetsDir));
+router.add("GET", "/", ({ res }) => void (res.writeHead(302, { location: "/panel/" }), res.end()), { public: true });
+router.add("GET", "/panel", ({ res }) => void (res.writeHead(302, { location: "/panel/" }), res.end()), { public: true });
+const panelUrls = {
+  /** The panel's own port, no token: what to open from a computer on the private network. */
+  panelUrl: process.env.TENDER_PANEL_URL || null,
+  /** The panel behind the API token (HTTPS when it is on). */
+  tokenPanelUrl: config.httpsDomain
+    ? `https://panel.${config.httpsDomain}${config.httpsPublicPort === 443 ? "" : `:${config.httpsPublicPort}`}/panel/`
+    : `http://${config.publicHost}:${config.apiPort}/panel/`,
+};
+const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub, costs, panelUrls };
 registerApi(router, deps);
 registerMcp(router, deps);
 
@@ -56,11 +75,22 @@ const authorized = (r: Parameters<Parameters<Router["handle"]>[2]>[0]) => {
   const token = bearer(r);
   return token !== undefined && safeEqual(token, apiToken);
 };
-const server = createServer((req, res) => void router.handle(req, res, authorized));
+const server = createServer((req, res) => {
+  const path = (req.url ?? "/").split("?")[0]!;
+  // The panel's files; its API calls go to /api/..., the same routes the CLI uses.
+  if (req.method === "GET" && path.startsWith("/panel/") && panel.serve(path.slice("/panel/".length), res)) return;
+  if (path.startsWith("/api/")) req.url = req.url!.slice(4);
+  void router.handle(req, res, authorized);
+});
 server.requestTimeout = 15 * 60_000;
 server.listen(config.apiPort, config.listenHost, () => {
   log("api.listening", { host: config.listenHost, port: config.apiPort, version: TENDER_VERSION, t3: T3_VERSION });
 });
+// The panel's own port: no token, like ccs-remote's dashboard. Compose publishes it only on the
+// private network address (TENDER_PANEL_PORT).
+const panelServer = createServer(panelHandler(panel, (req, res) => void router.handle(req, res, () => true)));
+panelServer.requestTimeout = 15 * 60_000;
+panelServer.listen(config.panelPort, config.listenHost, () => log("panel.listening", { port: config.panelPort, url: panelUrls.panelUrl }));
 await proxies.start();
 monitor.start();
 let front: HttpsFront | null = null;
@@ -71,7 +101,8 @@ if (config.httpsDomain) {
     keyFile: config.keyFile,
     port: config.httpsPort,
     host: config.listenHost,
-    route: (name) => proxies.serverFor(name),
+    // panel.<domain> is the API (and its web panel); every other name is a machine.
+    route: (name) => (name === "panel" ? server : proxies.serverFor(name)),
   });
   await front.start().catch((error) => {
     log("https.failed", { error: String(error) });
@@ -83,7 +114,9 @@ const shutdown = (signal: string) => {
   log("shutdown", { signal });
   monitor.stop();
   clearInterval(linkSweep);
+  clearInterval(costSweep);
   front?.stop();
+  panelServer.close();
   proxies.stop();
   server.close();
   store.close();

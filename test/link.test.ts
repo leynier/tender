@@ -77,6 +77,7 @@ const machineRow = (): MachineRow => ({
   lastSleepAt: null,
   nextDueAt: null,
   lastError: null,
+  dailyBudget: null,
   captureSequence: null,
   captureConfirmed: 0,
 });
