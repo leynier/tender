@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>tender</title>
+  <rect width="64" height="64" rx="15" fill="#0f172a"/>
+  <path d="M31 9v10" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round"/>
+  <path d="M32.5 10.5l9 4.5-9 4.5z" fill="#fbbf24"/>
+  <rect x="19" y="21" width="26" height="15" rx="3.5" fill="#e2e8f0"/>
+  <rect x="23.5" y="25" width="7" height="6" rx="1.6" fill="#fbbf24"/>
+  <rect x="33.5" y="25" width="7" height="6" rx="1.6" fill="#fbbf24"/>
+  <path d="M7 36h50l-6 11a6 6 0 0 1-5.3 3.2H18.3A6 6 0 0 1 13 47z" fill="#e2e8f0"/>
+  <path d="M7 57c3.6 0 3.6-2.6 7.2-2.6s3.6 2.6 7.2 2.6 3.6-2.6 7.2-2.6 3.6 2.6 7.2 2.6 3.6-2.6 7.2-2.6 3.6 2.6 7.2 2.6 3.6-2.6 7.2-2.6" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+</svg>
