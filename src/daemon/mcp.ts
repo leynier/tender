@@ -1,12 +1,14 @@
 // A minimal MCP server (streamable HTTP, JSON responses, stateless) over the same services as the
 // API, so agents in T3 can manage machines. Register it with T3's MCP settings using the API token.
 
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ApiDeps } from "./api.ts";
 import type { Router } from "./router.ts";
 import { HttpError, readJson, sendJson } from "../shared/http.ts";
-import { errorMessage } from "../shared/log.ts";
+import { errorMessage, log } from "../shared/log.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
-import { Jobs } from "./jobs.ts";
+import { INVALID_PARAMS, RpcError, UNSUPPORTED, type EventFeed, type Occurrence } from "./feed.ts";
+import { JOB_KEEP_MS, Jobs, type JobState, type Outcome } from "./jobs.ts";
 
 type Json = any;
 
@@ -23,10 +25,26 @@ interface Tool {
 
 // MCP clients give up on a tool call after about a minute; slow tools answer well before that.
 const SLOW_WAIT_MS = 40_000;
+/** With the tasks extension, how long a slow tool runs before its call answers as a task. */
+const TASK_WAIT_MS = 1_500;
+const TASK_POLL_MS = 3_000;
+
+const MODERN = "2026-07-28";
+const MCP = "io.modelcontextprotocol/";
+const TASKS = `${MCP}tasks`;
+const EVENTS = `${MCP}events`;
+const METHOD_NOT_FOUND = -32601;
+const HEADER_MISMATCH = -32020;
+const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+const SERVER_INFO = { name: "tender", version: TENDER_VERSION };
+/** Tools and event types change only with a new tender release. */
+const CACHE = { ttlMs: 3_600_000, cacheScope: "private" };
+const INSTRUCTIONS =
+  "tender runs T3 Code machines on boat.dev that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 
-export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs, placement }: ApiDeps) {
+export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs, placement, feed }: ApiDeps) {
   const tools: Tool[] = [
     {
       name: "acquire_machine",
@@ -168,54 +186,211 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     if (!outcome.ok) throw outcome.error;
     return outcome.value;
   };
-  const call = (tool: Tool, args: Json) => {
-    if (tool.waitMs === undefined) return tool.run(args);
-    return collect(jobs.start(() => tool.run(args)), tool.waitMs, tool.pending && (() => tool.pending!(args)));
+
+  /** A finished task as tasks/get reports it. */
+  const taskView = (taskId: string, state: JobState) => ({
+    taskId,
+    status: state.outcome ? "completed" : "working",
+    ...(state.outcome ? {} : { statusMessage: "Still working" }),
+    createdAt: new Date(state.createdAt).toISOString(),
+    lastUpdatedAt: new Date(state.updatedAt).toISOString(),
+    // Kept an hour after it ends; unknown while it runs.
+    ttlMs: state.outcome ? state.updatedAt - state.createdAt + JOB_KEEP_MS : null,
+    pollIntervalMs: TASK_POLL_MS,
+    ...(state.outcome ? { result: { resultType: "complete", ...outcomeResult(state.outcome) } } : {}),
+  });
+
+  /** tools/call. With the tasks extension, a slow tool still running after a moment answers as a task. */
+  const callTool = async (m: Json, canTask: boolean) => {
+    const tool = tools.find((t) => t.name === m.params?.name);
+    if (!tool) throw new RpcError(INVALID_PARAMS, `unknown tool ${m.params?.name}`);
+    const args = m.params?.arguments ?? {};
+    if (tool.waitMs === undefined) return settle(() => tool.run(args));
+    if (!canTask) return settle(() => collect(jobs.start(() => tool.run(args)), tool.waitMs!, tool.pending && (() => tool.pending!(args))));
+    const id = jobs.start(() => tool.run(args));
+    const outcome = await jobs.wait(id, TASK_WAIT_MS);
+    if (outcome) return outcomeResult(outcome);
+    return { ...taskView(id, jobs.get(id)!), resultType: "task", statusMessage: `${tool.name} is running` };
+  };
+
+  const known = (taskId: unknown) => {
+    const state = typeof taskId === "string" ? jobs.get(taskId) : undefined;
+    if (!state) throw new RpcError(INVALID_PARAMS, `unknown task ${String(taskId)}`);
+    return state;
+  };
+
+  /** Methods of the 2026-07-28 revision. Returns the result, or STREAMED once it answered on its own. */
+  const modern = async (m: Json, canTask: boolean, req: IncomingMessage, res: ServerResponse): Promise<unknown> => {
+    switch (m.method) {
+      case "server/discover":
+        return {
+          supportedVersions: [MODERN],
+          capabilities: { tools: {}, extensions: { [TASKS]: {}, [EVENTS]: {} } },
+          instructions: INSTRUCTIONS,
+          ...CACHE,
+        };
+      case "tools/list":
+        return { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ...CACHE };
+      case "tools/call":
+        return callTool(m, canTask);
+      case "tasks/get":
+        return taskView(m.params.taskId, known(m.params?.taskId));
+      case "tasks/cancel":
+      case "tasks/update":
+        // Nothing here asks for input, and work already started runs to its end.
+        known(m.params?.taskId);
+        return {};
+      case "events/list":
+        return { events: feed.descriptors(), ...CACHE };
+      case "events/poll":
+        return feed.poll(m.params ?? {});
+      case "events/stream":
+        streamEvents(feed, m, req, res);
+        return STREAMED;
+      case "events/subscribe":
+      case "events/unsubscribe":
+        throw new RpcError(UNSUPPORTED, "tender delivers events by push and poll, not webhook", { feature: "deliveryMode", value: "webhook" });
+      default:
+        throw new RpcError(METHOD_NOT_FOUND, `method not found: ${m.method}`);
+    }
+  };
+
+  /** Methods of the earlier revisions (initialize handshake): no tasks or events, slow tools answer with a job. */
+  const legacy = async (m: Json): Promise<unknown> => {
+    switch (m.method) {
+      case "initialize":
+        return {
+          protocolVersion: m.params?.protocolVersion ?? "2025-06-18",
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: SERVER_INFO,
+          instructions: INSTRUCTIONS,
+        };
+      case "ping":
+        return {};
+      case "tools/list":
+        return { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) };
+      case "tools/call":
+        return callTool(m, false);
+      default:
+        throw new RpcError(METHOD_NOT_FOUND, `method not found: ${m.method}`);
+    }
+  };
+
+  /** Answers one message: [HTTP status, JSON-RPC response], null for a notification, or STREAMED. */
+  const reply = async (m: Json, req: IncomingMessage, res: ServerResponse): Promise<[number, Json] | null | typeof STREAMED> => {
+    if (m?.id === undefined) return null;
+    const meta = m.params?._meta ?? {};
+    const version = meta[`${MCP}protocolVersion`];
+    const isModern = version !== undefined || m.method === "server/discover";
+    const error = (status: number, e: RpcError): [number, Json] => [
+      status,
+      { jsonrpc: "2.0", id: m.id, error: { code: e.code, message: e.message, ...(e.data === undefined ? {} : { data: e.data }) } },
+    ];
+    try {
+      if (!isModern) return [200, { jsonrpc: "2.0", id: m.id, result: await legacy(m) }];
+      if (version !== undefined && version !== MODERN) {
+        return error(400, new RpcError(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", { supported: [MODERN], requested: version }));
+      }
+      const mismatch = headerMismatch(req, m, version);
+      if (mismatch) return error(400, new RpcError(HEADER_MISMATCH, mismatch));
+      const extensions = meta[`${MCP}clientCapabilities`]?.extensions ?? {};
+      const client = meta[`${MCP}clientInfo`];
+      if (m.method === "tools/call" || m.method?.startsWith("events/")) {
+        log("mcp.call", { method: m.method, name: m.params?.name, client: client?.name, clientVersion: client?.version, tasks: TASKS in extensions, events: EVENTS in extensions });
+      }
+      const result = await modern(m, TASKS in extensions, req, res);
+      if (result === STREAMED) return STREAMED;
+      const body = result as Record<string, unknown>;
+      return [200, { jsonrpc: "2.0", id: m.id, result: { resultType: "complete", ...body, _meta: { ...(body._meta as object), [`${MCP}serverInfo`]: SERVER_INFO } } }];
+    } catch (e) {
+      if (!(e instanceof RpcError)) throw e;
+      return error(isModern && e.code === METHOD_NOT_FOUND ? 404 : 200, e);
+    }
   };
 
   router.add("POST", "/mcp", async ({ req, res }) => {
     const message = await readJson<Json>(req);
-    const reply = async (m: Json) => {
-      if (m?.id === undefined) return null; // A notification: nothing to answer.
-      const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
-      const err = (code: number, msg: string) => ({ jsonrpc: "2.0", id: m.id, error: { code, message: msg } });
-      switch (m.method) {
-        case "initialize":
-          return ok({
-            protocolVersion: m.params?.protocolVersion ?? "2025-06-18",
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "tender", version: TENDER_VERSION },
-          });
-        case "ping":
-          return ok({});
-        case "tools/list":
-          return ok({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-        case "tools/call": {
-          const tool = tools.find((t) => t.name === m.params?.name);
-          if (!tool) return err(-32602, `unknown tool ${m.params?.name}`);
-          try {
-            const result = await call(tool, m.params?.arguments ?? {});
-            return ok({ content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
-          } catch (error) {
-            const message = error instanceof HttpError ? error.message : errorMessage(error);
-            return ok({ content: [{ type: "text", text: message }], isError: true });
-          }
-        }
-        default:
-          return err(-32601, `method not found: ${m.method}`);
+    if (Array.isArray(message)) {
+      // Batches are a legacy feature: answered together, no streams.
+      const answers = [];
+      for (const m of message) {
+        const answer = m?.method === "events/stream" ? null : await reply(m, req, res);
+        if (answer && answer !== STREAMED) answers.push(answer[1]);
       }
-    };
-    const batch = Array.isArray(message) ? message : [message];
-    const answers = (await Promise.all(batch.map(reply))).filter((a) => a !== null);
-    if (answers.length === 0) {
-      res.writeHead(202);
-      res.end();
-      return;
+      if (answers.length === 0) return void (res.writeHead(202), res.end());
+      return sendJson(res, 200, answers);
     }
-    sendJson(res, 200, Array.isArray(message) ? answers : answers[0]);
+    const answer = await reply(message, req, res);
+    if (answer === STREAMED) return;
+    if (answer === null) return void (res.writeHead(202), res.end());
+    sendJson(res, answer[0], answer[1]);
   });
   router.add("GET", "/mcp", ({ res }) => {
     res.writeHead(405, { allow: "POST" });
     res.end();
   });
+}
+
+const STREAMED = Symbol("streamed");
+
+/** Rejects a 2026-07-28 request whose routing headers disagree with its body. Absent headers pass. */
+function headerMismatch(req: IncomingMessage, m: Json, version: string | undefined): string | undefined {
+  const header = (name: string) => {
+    const value = req.headers[name];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  const check = (name: string, expected: unknown) => {
+    let actual = header(name);
+    if (actual === undefined || expected === undefined) return undefined;
+    const encoded = actual.match(/^=\?base64\?(.*)\?=$/i);
+    if (encoded) actual = Buffer.from(encoded[1]!, "base64").toString("utf8");
+    return actual === String(expected) ? undefined : `Header mismatch: ${name} is '${actual}', the body says '${String(expected)}'`;
+  };
+  return (
+    check("mcp-protocol-version", version) ??
+    check("mcp-method", m.method) ??
+    (["tools/call", "events/poll", "events/stream"].includes(m.method) ? check("mcp-name", m.params?.name) : undefined)
+  );
+}
+
+/** events/stream: an SSE response that stays open and carries one subscription's events. */
+function streamEvents(feed: EventFeed, m: Json, req: IncomingMessage, res: ServerResponse) {
+  const params = m.params ?? {};
+  const filter = feed.filter(params.name, params.arguments); // Throws before the stream opens.
+  const heartbeatMs = Math.max(5_000, Math.min(60_000, Number(params.heartbeatMs) || 15_000));
+  const tag = { [`${MCP}subscriptionId`]: m.id };
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  const send = (method: string, body: object) => res.write(`data: ${JSON.stringify({ jsonrpc: "2.0", method, params: { ...body, _meta: tag } })}\n\n`);
+  const deliver = (event: Occurrence) => filter(event) && send("notifications/events/event", { ...event, cursor: feed.cursorAfter(event) });
+  const { events, truncated } = feed.since(params.cursor, params.maxAgeMs);
+  const backlog = events.filter(filter);
+  send("notifications/events/active", { cursor: backlog.length && !truncated ? params.cursor : feed.cursor(), truncated, heartbeatMs });
+  backlog.forEach(deliver);
+  const unsubscribe = feed.subscribe(deliver);
+  const heartbeat = setInterval(() => send("notifications/events/heartbeat", { cursor: feed.cursor() }), heartbeatMs);
+  const stop = () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  req.on("close", stop);
+  res.on("close", stop);
+}
+
+const outcomeResult = (outcome: Outcome) =>
+  outcome.ok
+    ? { content: [{ type: "text", text: JSON.stringify(outcome.value, null, 2) }] }
+    : { content: [{ type: "text", text: outcome.error instanceof HttpError ? outcome.error.message : errorMessage(outcome.error) }], isError: true };
+
+/** Runs a tool to a CallToolResult: a failure is a tool error the model reads, not a protocol error. */
+async function settle(run: () => unknown) {
+  try {
+    return outcomeResult({ ok: true, value: await run() });
+  } catch (error) {
+    return outcomeResult({ ok: false, error });
+  }
 }

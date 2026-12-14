@@ -3,20 +3,20 @@ import { Jobs } from "../src/daemon/jobs.ts";
 
 const later = <T>() => {
   let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
-  return { promise, resolve, reject };
+  const promise = new Promise<T>((res) => (resolve = res));
+  return { promise, resolve };
 };
 
 describe("Jobs", () => {
-  it("answers pending while the work runs, then hands the result out once", async () => {
+  it("answers undefined while the work runs, then its outcome on every read", async () => {
     const jobs = new Jobs();
     const work = later<string>();
     const id = jobs.start(() => work.promise);
     expect(await jobs.wait(id, 5)).toBeUndefined();
+    expect(jobs.get(id)?.outcome).toBeUndefined();
     work.resolve("done");
     expect(await jobs.wait(id, 1000)).toEqual({ ok: true, value: "done" });
-    await expect(jobs.wait(id, 5)).rejects.toThrow(/no job/);
+    expect(jobs.get(id)?.outcome).toEqual({ ok: true, value: "done" });
   });
 
   it("returns as soon as fast work finishes, and keeps its error", async () => {
@@ -29,11 +29,15 @@ describe("Jobs", () => {
     expect(outcome && !outcome.ok && (outcome.error as Error).message).toBe("bad name");
   });
 
-  it("drops finished jobs nobody collected once they are older than keepMs", async () => {
+  it("forgets finished jobs older than keepMs, never running ones", async () => {
     const jobs = new Jobs(0);
-    const old = jobs.start(() => "x");
+    const running = jobs.start(() => new Promise(() => {}));
+    const done = jobs.start(() => "x");
+    await jobs.wait(done, 100);
     await new Promise((r) => setTimeout(r, 5));
     jobs.start(() => "y");
-    await expect(jobs.wait(old, 5)).rejects.toThrow(/no job/);
+    expect(jobs.get(done)).toBeUndefined();
+    expect(jobs.get(running)).toBeDefined();
+    await expect(jobs.wait(done, 5)).rejects.toThrow(/no job/);
   });
 });

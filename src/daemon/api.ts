@@ -1,3 +1,4 @@
+import type { EventFeed } from "./feed.ts";
 import type { Machines } from "./machines.ts";
 import type { Monitor } from "./monitor.ts";
 import type { Router } from "./router.ts";
@@ -21,6 +22,8 @@ export interface ApiDeps {
   panelUrls: { panelUrl: string | null; tokenPanelUrl: string };
   placement: Placement;
   events: Events;
+  /** MCP Events: machine state changes. */
+  feed: EventFeed;
 }
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
