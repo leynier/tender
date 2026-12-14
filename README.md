@@ -1,10 +1,18 @@
+<div align="center">
+
 <img src="web/public/favicon.svg" alt="tender logo: a small boat with lit windows" width="96" height="96">
 
-# tender
+<h1>tender</h1>
 
-**Cloud machines for T3 Code that sleep when you stop and wake up when you type.**
+<p><strong>Cloud machines for T3 Code that sleep when you stop and wake up when you type.</strong></p>
 
-[![CI](https://github.com/leynier/tender/actions/workflows/ci.yml/badge.svg)](https://github.com/leynier/tender/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node 24](https://img.shields.io/badge/node-24-339933.svg?logo=node.js&logoColor=white)](package.json)
+<p>
+<a href="https://github.com/leynier/tender/actions/workflows/ci.yml"><img src="https://github.com/leynier/tender/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+<a href="package.json"><img src="https://img.shields.io/badge/node-24-339933.svg?logo=node.js&logoColor=white" alt="Node 24"></a>
+</p>
+
+</div>
 
 tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev](https://boat.dev) and puts each one to sleep the moment nobody needs it. You pair your T3 Code app (desktop, mobile or app.t3.codes) with a machine once, and from then on it behaves like an always-on computer: your chats stay readable while it sleeps, and the next message you send wakes it in about 1.5 seconds. It is one headless Docker container on a computer you already keep on, with a CLI, a web panel, a JSON API and an MCP server. It is a TypeScript take on [t3boat](https://github.com/paukraft/t3boat) by Pau Kraft, without a desktop app.
 
