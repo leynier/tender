@@ -1,74 +1,91 @@
 # tender
 
-tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev](https://boat.dev) and puts them to sleep when nobody uses them. It is a headless service: one Docker container on a computer that is always on, with a CLI, a JSON API and an MCP server. It is a TypeScript take on [t3boat](https://github.com/paukraft/t3boat) without a desktop app.
+**Cloud machines for T3 Code that sleep when you stop and wake up when you type.**
 
-Each machine is a boat sandbox running T3 Code. tender gives every machine a stable address on your private network. T3 Code (desktop, mobile or web) pairs with that address once and stays connected across sleeps:
+[![CI](https://github.com/leynier/tender/actions/workflows/ci.yml/badge.svg)](https://github.com/leynier/tender/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node 24](https://img.shields.io/badge/node-24-339933.svg?logo=node.js&logoColor=white)](package.json)
 
-- **Asleep, it still answers.** The chat list, the chats captured as the machine went to sleep, the server config and the side information T3 Code shows come from tender. Opening a chat does not wake the machine.
-- **Using it wakes it.** Sending a message, opening a terminal or anything else that needs the machine resumes it in a second or two. A message sent to a sleeping machine is accepted at once and delivered as it wakes.
-- **The machine decides when to sleep.** A watchdog on the machine stops it once no agent works and nobody used it for a few minutes, so work finishes even when tender is down.
-- **Scheduled work runs.** tender wakes a machine ahead of T3's automations and resumes, and before boat would drop a stopped disk (14 days).
-- **Agents can use it.** Machines are linked into the T3 server on tender's computer and, with `TENDER_LINK_PEERS`, into the T3 servers on your other computers, so their agents can delegate work to them. Hub projects can be cloned onto a machine with their `.env` files.
-- **One-click connect.** On any computer a machine is linked into, **Connect to interact** on one of its threads pairs that app with the machine through tender, without a pairing code and without waking it.
+tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev](https://boat.dev) and puts each one to sleep the moment nobody needs it. You pair your T3 Code app (desktop, mobile or app.t3.codes) with a machine once, and from then on it behaves like an always-on computer: your chats stay readable while it sleeps, and the next message you send wakes it in about 1.5 seconds. It is one headless Docker container on a computer you already keep on, with a CLI, a web panel, a JSON API and an MCP server. It is a TypeScript take on [t3boat](https://github.com/paukraft/t3boat) by Pau Kraft, without a desktop app.
+
+![The tender web panel: spend today and this month, plan hours left, one machine asleep and one awake, each with Pair, Wake or Sleep, and Keep awake](docs/panel.png)
+
+## Why
+
+- **Pay only while machines work.** A machine sleeps after 3 minutes with no agent running and nobody using it. A working agent keeps it awake, so long jobs finish; an idle one stops costing money.
+- **Use them from any app.** Every T3 Code client pairs with a stable address that keeps answering across sleeps. Open a chat on your phone, read it without waking anything, and type to pick up where the agent left off.
+- **See what it costs.** Spend comes from boat's own meter: per machine, per day, per month and per wake, with daily budgets when you want a ceiling.
+
+## Features
+
+- **Sleep-aware proxy per machine.** While a machine sleeps, tender serves its chat list, the chats captured as it went to sleep and the server config, so opening a chat does not wake it. A message sent to a sleeping machine is accepted at once and delivered as it wakes.
+- **The machine decides when to sleep.** A watchdog on each machine stops it once it is idle, so work finishes even when tender is down. tender also wakes machines ahead of T3's scheduled automations and before boat would drop a stopped disk.
+- **Linked everywhere.** Machines are linked automatically into the T3 server on tender's computer (the hub) and, with `TENDER_LINK_PEERS`, into the T3 servers on your other computers, so your agents there can delegate work to them. **Connect to interact** on one of a machine's threads pairs that app with one click, without a pairing code and without waking the machine.
+- **Bring your own providers.** Claude Code, Codex and OpenCode reach a [ccs-remote](https://github.com/kaitranntt/ccs) account pool over NetBird, so no account credential lives on a machine. Copilot uses a GitHub token. Antigravity signs in once with your Google account and every new machine gets the same sign-in.
+- **HTTPS for every machine.** With a domain set, each machine answers at `https://<name>.<domain>` with a wildcard certificate that renews daily, so app.t3.codes can pair with it.
+- **Web panel.** Every CLI action from a desktop or a phone, pairing QR codes, and a wake log with the cost of each wake. Dark, built with Vite, React, Tailwind CSS and shadcn/ui.
+- **Costs and budgets.** Spend per machine today and this month, the total including deleted machines, the plan hours left, and the cost of each wake. Daily budgets per machine and in total drop keep-awake holds once spent; a working agent is never stopped.
+- **CLI, JSON API and MCP server.** Agents can create, wake, pair and budget machines themselves.
+- **Stays current with T3 Code.** A daily GitHub Action keeps one pull request open that moves the pinned T3 Code to the newest nightly and lists any new RPCs nobody has classified yet.
+
+## Quick start
+
+You need a Linux host with Docker and systemd that is always on, on a private network (NetBird, Tailscale or LAN) your T3 Code clients reach, and a boat API key with the "Create and use sandboxes" preset. A boat free trial works within its limits: two sandboxes and 2-hour lifetimes, which tender extends while a machine runs.
+
+1. Clone with the pinned T3 Code sources: `git clone --recurse-submodules https://github.com/leynier/tender && cd tender`.
+2. `cp .env.example .env` and fill it in. Ports bind only to `TENDER_BIND_IP` (and loopback for the hub's links).
+3. Put `boat-api-key` in `TENDER_SECRETS_HOST_DIR` (mode 0600), then `make secrets` to create the API token. The optional secrets are listed under [Configuration](#configuration).
+4. `make build`, `make install-unit` and `sudo systemctl start tender`. `make check` probes `/healthz`.
+5. Create your first machine and paste the link it prints in T3 Code under **Settings → Connections → Add environment**:
+
+```sh
+docker compose exec tender tender new dev
+```
+
+## Everyday commands
+
+```sh
+tender ls --costs                  # machines, state, today's and this month's spend
+tender new <name> [--size default] # create a machine and print its pairing link
+tender pair <machine>              # one-time pairing link (15 minutes)
+tender wake <machine>
+tender sleep <machine> [--force]   # refused while an agent works, unless --force
+tender keep-awake <machine> --hours 2
+tender resize <machine> large      # small, default, large or xlarge
+tender wakes <machine> --costs     # what woke it, why, and what each wake cost
+tender budget <machine> 2          # daily budget in dollars, or off
+tender clients <machine>           # paired apps; revoke one with: tender revoke <machine> <client>
+tender projects                    # projects on the hub T3
+tender add-project <machine> <project>       # copy one, with its .env files
+tender signin <machine> antigravity          # then --code <code from Google>
+tender panel                       # the web panel's addresses
+tender rm <machine> --yes
+```
+
+Run them with `docker compose exec tender tender ...` on the host, or from any computer that reaches the API with `TENDER_API` and `TENDER_TOKEN` set. `tender --help` lists every command, including `link`, `reprovision` and `status`.
+
+**Web panel.** On the private network, open `http://<host>:3001/` (no token; anyone who reaches `TENDER_BIND_IP` can use it). It is also at `/panel/` on the API port, or `https://panel.<domain>/panel/` with HTTPS, where it asks for the API token.
+
+**MCP server.** `http://<host>:47790/mcp` with the API token as bearer. Tools: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
 
 ## How it works
 
-```
-T3 Code ──http/ws──> tender proxy (one port per machine) ──https/wss──> T3 on a boat sandbox
-                         │                                               └─ watchdog: drains and stops when idle
-                         ├─ capture at sleep: shell + chats, served while asleep
-                         └─ boat REST API: create / resume / stop / host / delete
-```
-
-- **Proxy.** One HTTP and WebSocket server per machine, at the root path T3 Code requires. It is its own auth server towards T3 Code (one-time pairing codes, long-lived tokens) and uses a long-lived bearer upstream. Awake, frames pass through, minus `directEndpoints` (which would let clients bypass it). Asleep, it answers what it truthfully can and wakes the machine for the rest. The policy for every RPC lives in `src/policies`; a new T3 RPC fails the build until someone classifies it, and an unknown one at runtime wakes the machine.
-- **Watchdog.** `src/watchdog`, bundled to one file and run on the machine with the Node it already has. Idle means no agent run in flight, no sustained CPU use, no keep-awake, no work due within 5 minutes and no use for the configured delay. Before it stops the machine it publishes a manifest; tender captures the shell and chats and acks; only then does it stop at that exact sequence.
-- **Providers.** Claude Code, Codex and OpenCode on the machines reach a [ccs-remote](https://github.com/kaitranntt/ccs) account pool over NetBird, so no account credential lives on a machine. Antigravity signs in once with your Google account (`tender signin <machine> antigravity`) and every new machine gets the same sign-in (`tender signin --forget antigravity` stops that), and Copilot reads a GitHub token from the optional `copilot-token` secret.
-- **HTTPS.** With `TENDER_HTTPS_DOMAIN` set, every machine also answers at `https://<name>.<domain>`, so T3 Code's hosted web app (app.t3.codes) can pair with it. A wildcard DNS record points at the private address; `make cert` gets the certificate over Cloudflare DNS-01 and `make install-cert-timer` renews it daily. Chrome asks once to allow the site to reach your local network: allow it.
-
-## Requirements
-
-- A Linux host with Docker and systemd that is always on, on a private network (NetBird, Tailscale or LAN) that your T3 Code clients reach.
-- A boat account and an API key with the "Create and use sandboxes" preset. A free trial works, with its limits: two sandboxes, 2-hour lifetimes that tender extends while a machine runs.
-- Optional: ccs-remote for Claude and Codex, a NetBird setup key for machines, and a T3 server on the same host (the hub) for links and "Add project".
-
-## Setup
-
-1. Clone with the pinned T3 sources: `git clone --recurse-submodules https://github.com/leynier/tender`.
-2. `cp .env.example .env` and fill it in. Ports bind only to `TENDER_BIND_IP` (and loopback for the hub's links).
-3. Put the secrets in `TENDER_SECRETS_HOST_DIR`, one file each, mode 0600:
-   - `boat-api-key`: the boat API key.
-   - `netbird-setup-key`: a reusable, ephemeral setup key whose group may reach only ccs-remote's port (optional).
-   - `ccs-token`: the ccs-remote API key (optional).
-   - `hub-token`: a session on the hub T3 (optional; see `.env.example` for the scopes).
-   - `peer-<name>-token`: a session on each T3 server in `TENDER_LINK_PEERS` (optional; same file for the scopes).
-   - `copilot-token`: a GitHub token with Copilot access, for Copilot on machines (optional).
-   - `machine-env`: extra `KEY=VALUE` lines for T3 on every machine (optional).
-   - `api-token`: created by `make secrets`.
-4. `make build`, then `make install-unit` and `sudo systemctl start tender`. `make check` probes `/healthz`.
-
-## Use
-
-```sh
-docker compose exec tender tender new dev          # about 40 seconds; prints a pairing link
-docker compose exec tender tender ls
-docker compose exec tender tender sleep dev        # or let the watchdog decide
-docker compose exec tender tender keep-awake dev --hours 2
-docker compose exec tender tender add-project dev my-repo
-docker compose exec tender tender wakes dev        # what woke it, and why
-docker compose exec tender tender signin dev antigravity   # then --code <code from Google>
+```mermaid
+flowchart LR
+  app["T3 Code app<br/>desktop, mobile, app.t3.codes"] -- "http/ws or https/wss" --> proxy["tender proxy<br/>one port per machine"]
+  proxy -- "wss, waking it when needed" --> machine["T3 Code on a boat machine<br/>+ watchdog"]
+  machine -- "NetBird" --> ccs["ccs-remote<br/>account pool"]
+  proxy -. "boat REST API: create, resume, stop" .-> boat["boat.dev"]
 ```
 
-Paste the pairing link in T3 Code: **Settings → Connections → Add environment**. The CLI works from any computer that reaches the API with `TENDER_API` and `TENDER_TOKEN`.
+- **Proxy.** One HTTP and WebSocket server per machine. It is its own auth server towards T3 Code (one-time pairing codes, long-lived tokens) and uses a long-lived bearer upstream. Awake, frames pass through. Asleep, it answers what it truthfully can from what it captured and wakes the machine for the rest. Every T3 RPC has a policy in `src/policies`: a new RPC fails the build until someone classifies it, and an unknown one at runtime wakes the machine.
+- **Watchdog.** `src/watchdog` runs on the machine with the Node it already has. Idle means no agent run in flight, no sustained CPU use, no keep-awake hold, no scheduled work due within 5 minutes and no use for `TENDER_SLEEP_AFTER_SECS`. Before it stops the machine it publishes a manifest; tender captures the shell and chats and acknowledges; only then does the machine stop.
+- **Pinned T3 Code.** `vendor/t3code` pins a T3 Code release and every machine installs exactly that version. Deploying an update is manual: merge the sync pull request, then `make deploy`.
 
-**Web panel.** `tender panel` prints a link to the panel, which does everything the CLI does on a desktop or a phone: state, wakes and their cost, paired apps, pairing QR codes, and every action. It is at `https://panel.<TENDER_HTTPS_DOMAIN>/panel` (or `http://<host>:<api-port>/panel`) and asks for the API token, which stays in that browser.
+## Configuration
 
-**Costs.** `tender ls --costs` shows what each machine spent today and this month, the total for every tender machine (deleted ones too) and the plan's remaining hours, all from boat's own meter. `tender wakes <machine> --costs` prices each wake. `tender budget <machine> <dollars>` and `TENDER_DAILY_BUDGET` set daily budgets: past one, keep-awake holds are dropped so idle machines sleep; a working agent is never stopped.
-
-The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer: `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`.
-
-## Updating T3
-
-`vendor/t3code` pins a T3 Code release; machines install exactly that version. A daily workflow moves it to the latest nightly on the `t3-sync` branch and keeps one pull request open for it, updated in place until merged. Deploying is manual: merge, then `make deploy`.
+- [`.env.example`](.env.example) documents every setting: bind address and ports, ccs-remote and NetBird, the hub and `TENDER_LINK_PEERS`, `TENDER_SLEEP_AFTER_SECS`, `TENDER_DAILY_BUDGET`, the panel port and HTTPS.
+- Secrets live in `TENDER_SECRETS_HOST_DIR`, one file each, mode 0600: `boat-api-key`, `api-token` (from `make secrets`), and optionally `netbird-setup-key`, `ccs-token`, `hub-token`, `peer-<name>-token`, `copilot-token` (a GitHub token with Copilot access) and `machine-env` (extra `KEY=VALUE` lines for T3 on every machine). `.env.example` lists the scopes for the T3 tokens.
+- HTTPS: set `TENDER_HTTPS_DOMAIN`, point a wildcard DNS record at `TENDER_BIND_IP`, run `make cert` (Cloudflare DNS-01) and `make install-cert-timer` to renew daily. Chrome asks once to let the site reach your local network: allow it.
+- `make help` lists the host commands: `status`, `check`, `build`, `deploy`, `repair`, `logs` and more.
 
 ## Development
 
@@ -76,7 +93,7 @@ The MCP server is at `http://<host>:<api-port>/mcp` with the API token as bearer
 pnpm install
 pnpm typecheck && pnpm test
 node scripts/gen-rpc.mjs      # after moving vendor/t3code
-pnpm build                    # dist/daemon.mjs, dist/cli.mjs, dist/watchdog.mjs
+pnpm build                    # daemon, CLI, watchdog and web panel into dist/
 ```
 
 ## Credits
@@ -85,4 +102,4 @@ The sleep-aware proxy, the RPC policies, the watchdog and the provisioning scrip
 
 ## License
 
-MIT
+[MIT](LICENSE)
