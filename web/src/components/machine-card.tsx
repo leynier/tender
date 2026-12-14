@@ -64,7 +64,7 @@ function MachineDetails({ machine, refreshKey }: { machine: Machine; refreshKey:
   }, [machine.name]);
   useEffect(() => {
     void load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, machine.lastWakeAt, machine.state, machine.dailyBudget]);
 
   const revoke = async (client: Client) => {
     if (!window.confirm(`Revoke ${client.label}? It has to pair again.`)) return;

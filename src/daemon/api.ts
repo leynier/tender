@@ -5,6 +5,7 @@ import type { ProxyManager } from "./proxy/manager.ts";
 import type { Hub } from "./hub.ts";
 import type { Costs } from "./costs.ts";
 import type { Placement } from "./placement.ts";
+import type { Events } from "./events.ts";
 import { HttpError, readJson } from "../shared/http.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
@@ -19,10 +20,11 @@ export interface ApiDeps {
   /** Where the web panel is served: its own port (no token) and behind the API token. */
   panelUrls: { panelUrl: string | null; tokenPanelUrl: string };
   placement: Placement;
+  events: Events;
 }
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
-export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub, costs, panelUrls, placement }: ApiDeps) {
+export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub, costs, panelUrls, placement, events }: ApiDeps) {
   router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION, ...panelUrls }));
 
   router.add("GET", "/machines", () => ({
@@ -71,6 +73,8 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   router.add("GET", "/machines/:id/wakes", async ({ params, url }) => ({
     wakes: url.searchParams.has("costs") ? await costs.wakes(params.id!) : machines.wakes(params.id!),
   }));
+
+  router.add("GET", "/events", ({ req, res }) => events.serve(req, res));
 
   router.add("POST", "/acquire", async ({ req }) => {
     const body = await readJson<{ project?: string; size?: string; reason?: string }>(req);

@@ -69,6 +69,7 @@ export class Costs {
   private readonly dailyBudget: number | null;
   private report: CostReport | null = null;
   private refreshing: Promise<CostReport> | null = null;
+  private readonly listeners = new Set<(report: CostReport) => void>();
   /** Budget scopes already reported today ("total" or a machine id), keyed by day. */
   private readonly warned = new Map<string, string>();
   /** Wake windows that closed never change: their cost is kept for the run. */
@@ -77,6 +78,11 @@ export class Costs {
   constructor(machines: Machines, dailyBudget: number | null) {
     this.machines = machines;
     this.dailyBudget = dailyBudget;
+  }
+
+  /** Called with every new report (the web panel's live updates). */
+  onReport(fn: (report: CostReport) => void) {
+    this.listeners.add(fn);
   }
 
   /** The latest report, refreshed when older than a minute. */
@@ -141,6 +147,7 @@ export class Costs {
       account: accountOf(limits),
     };
     this.report = report;
+    for (const fn of this.listeners) fn(report);
     await this.enforce(report, rows);
     return report;
   }

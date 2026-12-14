@@ -99,14 +99,30 @@ export function App() {
     } catch {}
   }, []);
 
+  // Live: tender pushes the machine list as it changes and each cost report. While the stream is
+  // down (it reconnects on its own), the panel polls instead.
+  const [live, setLive] = useState(false);
   useEffect(() => {
     if (needsToken) return;
     void loadMachines();
     void loadCosts();
-    const machinesTimer = setInterval(() => !document.hidden && void loadMachines(), 10_000);
+    const token = readToken();
+    const stream = new EventSource(`/api/events${token ? `?token=${encodeURIComponent(token)}` : ""}`);
+    stream.addEventListener("open", () => setLive(true));
+    stream.addEventListener("error", () => setLive(false));
+    stream.addEventListener("machines", (e) => {
+      setLive(true);
+      setMachines((JSON.parse((e as MessageEvent).data) as { machines: Machine[] }).machines);
+    });
+    stream.addEventListener("costs", (e) => setCosts(JSON.parse((e as MessageEvent).data) as CostReport));
+    const fallback = setInterval(() => {
+      if (document.hidden || stream.readyState === EventSource.OPEN) return;
+      void loadMachines();
+    }, 10_000);
     const costsTimer = setInterval(() => !document.hidden && void loadCosts(), 60_000);
     return () => {
-      clearInterval(machinesTimer);
+      stream.close();
+      clearInterval(fallback);
       clearInterval(costsTimer);
     };
   }, [needsToken, loadMachines, loadCosts]);
@@ -174,7 +190,16 @@ export function App() {
       <main className="mx-auto grid max-w-5xl gap-6 px-4 py-8">
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">tender</h1>
+            <div className="flex items-center gap-3">
+              <h1 className="text-3xl font-bold tracking-tight">tender</h1>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${live ? "text-emerald-300" : "text-muted-foreground"}`}
+                title={live ? "Changes show as they happen" : "Reconnecting; refreshing every 10 seconds meanwhile"}
+              >
+                <span className={`size-1.5 rounded-full ${live ? "bg-emerald-400" : "bg-muted-foreground"}`} />
+                {live ? "Live" : "Reconnecting"}
+              </span>
+            </div>
             <p className="text-sm text-muted-foreground">
               {machines === null
                 ? "Loading machines…"

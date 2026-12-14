@@ -15,6 +15,7 @@ import { HttpsFront } from "./proxy/front.ts";
 import { Costs } from "./costs.ts";
 import { Panel, panelHandler } from "./panel.ts";
 import { Placement } from "./placement.ts";
+import { Events } from "./events.ts";
 import { bearer, safeEqual } from "../shared/http.ts";
 import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
@@ -43,6 +44,7 @@ machines.keepAwakeGuard = (row) => costs.overBudget(row);
 const costSweep = setInterval(() => void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) })), 5 * 60_000);
 void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) }));
 const placement = new Placement(machines, monitor, hub, costs, config.maxMachines);
+const events = new Events(machines, monitor, costs);
 const startedAt = Date.now();
 
 // A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
@@ -69,12 +71,13 @@ const panelUrls = {
     ? `https://panel.${config.httpsDomain}${config.httpsPublicPort === 443 ? "" : `:${config.httpsPublicPort}`}/panel/`
     : `http://${config.publicHost}:${config.apiPort}/panel/`,
 };
-const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub, costs, panelUrls, placement };
+const deps = { machines, monitor, pairing: (id: string) => proxies.pairing(id), proxies, hub, costs, panelUrls, placement, events };
 registerApi(router, deps);
 registerMcp(router, deps);
 
 const authorized = (r: Parameters<Parameters<Router["handle"]>[2]>[0]) => {
-  const token = bearer(r);
+  // A browser's EventSource cannot send headers: the live stream takes the token in its query.
+  const token = bearer(r) ?? (r.url?.startsWith("/events?") ? (new URL(r.url, "http://tender").searchParams.get("token") ?? undefined) : undefined);
   return token !== undefined && safeEqual(token, apiToken);
 };
 const server = createServer((req, res) => {
@@ -119,6 +122,7 @@ const shutdown = (signal: string) => {
   clearInterval(costSweep);
   front?.stop();
   panelServer.close();
+  events.close();
   proxies.stop();
   server.close();
   store.close();
