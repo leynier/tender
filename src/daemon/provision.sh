@@ -159,9 +159,91 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 UNIT
+  # Self-heal: NetBird can get stuck with its management sync stream dropping every second or two
+  # and the tunnel never up, which a restart does not fix and a fresh peer identity does. Every
+  # minute the timer probes ccs-remote through the tunnel and, after 3 failed minutes with NetBird
+  # showing that fault, re-registers the machine (at most every 15 minutes). Logs: journalctl -t tender-netbird-heal.
+  if [ -n "${CCS_URL:-}" ]; then
+    printf '%s/\n' "$CCS_URL" | sudo tee /etc/tender/netbird-probe-url >/dev/null
+  else
+    sudo rm -f /etc/tender/netbird-probe-url
+  fi
+  sudo tee /usr/local/bin/tender-netbird-heal >/dev/null <<'HEAL'
+#!/usr/bin/env bash
+set -u
+# Paths are overridable for tests only.
+probe_file="${HEAL_PROBE_FILE:-/etc/tender/netbird-probe-url}"
+run_dir="${HEAL_RUN_DIR:-/run/tender-netbird-heal}"
+last_file="${HEAL_LAST_FILE:-/var/lib/tender-netbird-heal.last}"
+nb_log="${HEAL_NETBIRD_LOG:-/var/log/netbird/client.log}"
+nb_dirs="${HEAL_NETBIRD_DIRS:-/var/lib/netbird /etc/netbird}"
+log() { logger -t tender-netbird-heal "$*"; }
+url="$(cat "$probe_file" 2>/dev/null)"
+[ -n "$url" ] || exit 0
+mkdir -p "$run_dir"
+fails_file="$run_dir/fails"
+reach() {
+  for _ in 1 2; do
+    curl -s -o /dev/null --max-time 5 "$url" && return 0
+    sleep 2
+  done
+  return 1
+}
+if reach; then
+  rm -f "$fails_file"
+  exit 0
+fi
+fails=$(($(cat "$fails_file" 2>/dev/null || echo 0) + 1))
+echo "$fails" >"$fails_file"
+[ "$fails" -ge 3 ] || exit 0
+drops=$(tail -n 300 "$nb_log" 2>/dev/null | grep -c "Sync stream is unhealthy\|disconnected from the Management")
+if [ "$drops" -lt 10 ] && netbird status 2>/dev/null | grep -q '^Management: Connected'; then
+  log "ccs-remote unreachable for $fails minutes but NetBird looks healthy ($drops management drops); not re-registering"
+  exit 0
+fi
+now=$(date +%s)
+last=$(cat "$last_file" 2>/dev/null || echo 0)
+if [ $((now - last)) -lt 900 ]; then
+  log "tunnel still stuck; re-registered $(((now - last) / 60)) minutes ago, waiting"
+  exit 0
+fi
+echo "$now" >"$last_file"
+log "tunnel stuck ($fails failed minutes, $drops management drops): re-registering with a fresh NetBird identity"
+netbird down >/dev/null 2>&1
+systemctl stop netbird
+for d in $nb_dirs; do rm -f "$d"/*.json; done
+systemctl start netbird
+sleep 3
+systemctl restart tender-netbird.service
+rm -f "$fails_file"
+HEAL
+  sudo chmod 755 /usr/local/bin/tender-netbird-heal
+  sudo tee /etc/systemd/system/tender-netbird-heal.service >/dev/null <<'UNIT'
+[Unit]
+Description=tender: re-register NetBird when its tunnel is stuck
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tender-netbird-heal
+UNIT
+  sudo tee /etc/systemd/system/tender-netbird-heal.timer >/dev/null <<'UNIT'
+[Unit]
+Description=tender: check the NetBird tunnel every minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT
   sudo systemctl daemon-reload
   sudo systemctl enable tender-netbird.service >/dev/null 2>&1
+  sudo systemctl enable --now tender-netbird-heal.timer >/dev/null 2>&1
   netbird status 2>/dev/null | grep -q '^Management: Connected' || sudo systemctl restart tender-netbird.service || true
+else
+  sudo systemctl disable --now tender-netbird-heal.timer >/dev/null 2>&1 || true
 fi
 
 # 6. Watchdog: its own read-only T3 token, kept across upgrades.
