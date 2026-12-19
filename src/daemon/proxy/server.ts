@@ -125,6 +125,16 @@ export class MachineProxy {
       return this.passthrough(req, res, url, { keepAuthorization: true, body });
     }
 
+    // Reading a linked thread from another T3 server (the hub): it sends the link token the machine
+    // issued, so the machine checks it. Asleep, only a token captured when it linked wakes it.
+    if (path.startsWith("/api/links/") && req.method === "GET") {
+      if (this.m.power() !== "running") {
+        if (!this.auth.checkLinkToken(this.m.id, this.clientToken(req))) return sendJson(res, 401, { error: "unauthorized" }, CORS_HEADERS);
+        await this.m.wakeForRequest("a linked thread read");
+      }
+      return this.passthrough(req, res, url, { keepAuthorization: true });
+    }
+
     // Asset and attachment URLs carry their own token; MCP carries upstream-issued tokens.
     const ownToken = /^\/api\/(assets|attachments\/upload)\//.test(path);
     const mcp = path === "/mcp" || path.startsWith("/oauth/mcp/") || path.startsWith("/.well-known/oauth-");
@@ -384,6 +394,9 @@ export class MachineProxy {
       delete headers["accept-encoding"];
     }
     return new Promise((resolve, reject) => {
+      let left = false;
+      // Once the client has gone, the aborted upstream request is not an error.
+      const fail = (error: Error) => (left ? resolve() : reject(error));
       const send = target.protocol === "https:" ? httpsRequest : httpRequest;
       const out = send(target, { method: req.method, headers }, (up) => {
         const resHeaders: Record<string, string | string[]> = {};
@@ -406,9 +419,16 @@ export class MachineProxy {
           up.pipe(res);
           up.on("end", resolve);
         }
-        up.on("error", reject);
+        up.on("error", fail);
       });
-      out.on("error", reject);
+      out.on("error", fail);
+      // A client that leaves a stream (a linked thread, an event stream) ends the upstream request too.
+      res.on("close", () => {
+        if (res.writableFinished) return;
+        left = true;
+        out.destroy();
+        resolve();
+      });
       if (opts.body) out.end(opts.body);
       else req.pipe(out);
     });

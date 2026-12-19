@@ -31,7 +31,7 @@ function fakeMachineT3(resource = "https://127.0.0.1:3773/mcp") {
       try {
         body = raw ? (req.headers["content-type"]?.includes("json") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))) : {};
       } catch {}
-      bodies.push({ path: req.url, body });
+      bodies.push({ path: req.url, body, authorization: req.headers.authorization });
       res.writeHead(200, { "content-type": "application/json" });
       if (req.url === "/.well-known/oauth-protected-resource") return res.end(JSON.stringify({ resource }));
       res.end(JSON.stringify(req.url === "/oauth/mcp/token" ? { access_token: "link-token", token_type: "Bearer" } : { credential: "machine-code", expiresAt: new Date().toISOString() }));
@@ -153,6 +153,28 @@ describe("connect from a linked T3 server", () => {
     const pairing = await askPairing("link-token", { scopes: [], clientLabel: "x", link: { access: "full-access" } });
     expect((await pairing.json()).credential).toBe("machine-code");
     expect(machine.wakes).toEqual(["a link pairing"]);
+  });
+
+  it("passes a linked thread read to the machine with the link's own token", async () => {
+    const read = await fetch(`${proxyUrl}/api/links/thread/history?thread=t1`, { headers: { authorization: "Bearer link-token" } });
+    expect(read.status).toBe(200);
+    const sent = upstream.bodies.find((r) => r.path.startsWith("/api/links/thread/history"));
+    expect(sent?.path).toBe("/api/links/thread/history?thread=t1");
+    expect(sent?.authorization).toBe("Bearer link-token");
+  });
+
+  it("wakes a sleeping machine for a linked thread read only with a link token it saw issued", async () => {
+    machine.powerNow = "stopped";
+    const stranger = await fetch(`${proxyUrl}/api/links/thread/history?thread=t1`, { headers: { authorization: "Bearer someone-else" } });
+    expect(stranger.status).toBe(401);
+    expect(machine.wakes).toEqual([]);
+
+    machine.powerNow = "running";
+    await fetch(`${proxyUrl}/oauth/mcp/token`, { method: "POST", body: "grant_type=authorization_code" });
+    machine.powerNow = "stopped";
+    const read = await fetch(`${proxyUrl}/api/links/thread/item?thread=t1&item=i1`, { headers: { authorization: "Bearer link-token" } });
+    expect(read.status).toBe(200);
+    expect(machine.wakes).toEqual(["a linked thread read"]);
   });
 
   it("rewrites the link resource to the one the machine advertises behind its edge", async () => {
