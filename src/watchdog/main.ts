@@ -541,7 +541,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
-// instabox.sh public ports reach the watchdog directly; boat's relay wants loopback.
+// instabox public ports reach the watchdog directly; boat's relay wants loopback.
 server.listen(WATCHDOG_PORT, config.provider === "instabox" ? "0.0.0.0" : "127.0.0.1", () =>
   log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`),
 );

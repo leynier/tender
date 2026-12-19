@@ -55,7 +55,7 @@ export interface AccountSummary {
   includedHoursRemaining: number | null;
   periodEnd: string | null;
   trialHoursRemaining: number | null;
-  /** instabox.sh: this calendar month's usage so far, and the plan's remaining allowance. */
+  /** instabox: this calendar month's usage so far, and the plan's remaining allowance. */
   monthSpendDollars?: number | null;
   creditRemainingDollars?: number | null;
 }
@@ -72,7 +72,7 @@ export interface Provider {
   create(opts: { name: string; size: MachineSize; labels?: Record<string, string>; idempotencyKey: string }): Promise<{ id: string }>;
   /** Start or resume a sleeping machine, applying `size` when given. */
   resume(id: string, opts?: { size?: MachineSize }): Promise<void>;
-  /** Put an idle machine to sleep (boat stops it; instabox.sh pauses it, keeping memory). */
+  /** Put an idle machine to sleep (boat stops it; instabox pauses it, keeping memory). */
   sleep(id: string): Promise<void>;
   /** Shut the machine down completely (for a size change), discarding paused memory. */
   stop(id: string): Promise<void>;

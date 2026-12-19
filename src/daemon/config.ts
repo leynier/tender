@@ -31,7 +31,7 @@ export interface Config {
   secretsDir: string;
   boatApiUrl: string;
   instaboxApiUrl: string;
-  /** instabox.sh template new machines start from; agent-browser has the tools and no T3 on port 3774. */
+  /** instabox template new machines start from; agent-browser has the tools and no T3 on port 3774. */
   instaboxTemplate: string;
   /** Provider new machines and placement use when none is named; empty picks the first configured. */
   defaultProvider: string;

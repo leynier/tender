@@ -255,7 +255,7 @@ export class MachineProxy {
   }
 
   /**
-   * The /mcp URL the machine's T3 believes it has. A provider edge can rewrite Host (instabox.sh
+   * The /mcp URL the machine's T3 believes it has. A provider edge can rewrite Host (instabox
    * proxies to 127.0.0.1:3773), so ask its protected-resource metadata instead of guessing.
    */
   private async machineResource(upstream: { url: string; token: string }): Promise<string> {

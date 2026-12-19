@@ -93,7 +93,7 @@ export class Monitor {
       return;
     }
     if (status.phase === "stopping") {
-      // instabox.sh has no provider credential on the machine: its watchdog announces stopping and
+      // instabox has no provider credential on the machine: its watchdog announces stopping and
       // tender pauses it here. Boat machines stop themselves with the boat CLI.
       if (row.provider === "instabox" && row.sandboxId && !this.machines.isWaking(row.id)) {
         try {
