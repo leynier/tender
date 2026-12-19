@@ -13,6 +13,7 @@ services:
     env_file: .env
     environment:
       TENDER_LISTEN_HOST: 0.0.0.0
+      TENDER_MACHINE_CONFIG_DIR: /run/machine-config
     ports:
       - "${TENDER_BIND_IP:?set TENDER_BIND_IP in .env}:${TENDER_API_PORT:-47790}:${TENDER_API_PORT:-47790}"
       - "${TENDER_BIND_IP}:${TENDER_PROXY_PORTS:-47800-47819}:${TENDER_PROXY_PORTS:-47800-47819}"
@@ -26,6 +27,7 @@ services:
       - tender_state:/var/lib/tender
       - ${TENDER_SECRETS_HOST_DIR:?set TENDER_SECRETS_HOST_DIR in .env}:/run/secrets/tender:ro
       - ${TENDER_CERTS_HOST_DIR:-./deploy/no-certs}:/run/certs:ro
+      - ${TENDER_MACHINE_CONFIG_DIR:-./deploy/no-machine-config}:/run/machine-config:ro
     logging:
       driver: json-file
       options:

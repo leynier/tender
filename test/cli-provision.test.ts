@@ -66,4 +66,10 @@ describe("agent CLI provisioning", () => {
     expect(provision).toContain('Environment=PATH=$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin');
     expect(provision).toContain('"$agy_bin" update');
   });
+
+  it("unpacks an optional machine-config bundle and runs install.sh when the hash changed", () => {
+    expect(provision).toContain("MACHINE_CONFIG_B64");
+    expect(provision).toContain("machine-config.hash");
+    expect(provision).toContain('bash "$dir/machine-config/install.sh"');
+  });
 });

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { readSecret, type Config } from "./config.ts";
+import { machineRevision, packMachineConfig } from "./machineconfig.ts";
 import type { MachineRow, MachineState, Store } from "./store.ts";
 import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogclient.ts";
 import { HttpError, randomToken } from "../shared/http.ts";
@@ -95,7 +96,6 @@ export interface MachineEvents {
 export class Machines extends EventEmitter<MachineEvents> {
   private readonly mutex = new KeyedMutex();
   private readonly waking = new Map<string, Promise<MachineRow>>();
-  private readonly revision: string;
   readonly config: Config;
   readonly store: Store;
   readonly providers: Map<ProviderName, Provider>;
@@ -109,7 +109,12 @@ export class Machines extends EventEmitter<MachineEvents> {
     this.providers = providers;
     this.defaultProvider = defaultProvider;
     this.assets = assets;
-    this.revision = assetsRevision(assets);
+  }
+
+  /** Scripts plus the current host machine-config pack. Read on each provision so a regenerated directory applies on the next wake. */
+  private get revision() {
+    const packed = packMachineConfig(this.config.machineConfigDir);
+    return machineRevision(assetsRevision(this.assets), packed?.hash ?? "");
   }
 
   providerFor(row: MachineRow): Provider {
@@ -325,7 +330,14 @@ export class Machines extends EventEmitter<MachineEvents> {
       ENABLE_COPILOT: readSecret(this.config, "copilot-token") ? "1" : "0",
       ANTIGRAVITY_TOKEN_B64: Buffer.from(this.store.get(ANTIGRAVITY_KEY) ?? "").toString("base64"),
       WATCHDOG_B64: Buffer.from(this.assets.watchdogBundle).toString("base64"),
+      MACHINE_CONFIG_B64: "",
+      MACHINE_CONFIG_HASH: "",
     };
+    const packed = packMachineConfig(this.config.machineConfigDir);
+    if (packed) {
+      vars.MACHINE_CONFIG_B64 = packed.b64;
+      vars.MACHINE_CONFIG_HASH = packed.hash;
+    }
     // Secrets travel in the script body, not in the command's recorded environment.
     const exports = Object.entries(vars)
       .map(([key, value]) => `export ${key}=${shellQuote(value)}`)
