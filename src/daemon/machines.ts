@@ -469,6 +469,10 @@ export class Machines extends EventEmitter<MachineEvents> {
     const row = this.get(idOrName);
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
+      // A status read may be stale: if a wake already happened, the watchdog is active again.
+      // Unreachable is fine: it may already be paused (and sleep() is idempotent then).
+      const status = await this.watchdog(row)?.status().catch(() => null);
+      if (status && status.phase !== "stopping") return { ok: true as const, state: this.get(row.id).state };
       await this.providerFor(row).sleep(row.sandboxId);
       if (this.get(row.id).state !== "sleeping") this.update(row.id, { state: "sleeping", lastSleepAt: Date.now() });
       log("machine.slept", { id: row.id, name: row.name, reason: "watchdog" });
