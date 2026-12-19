@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { Costs } from "../src/daemon/costs.ts";
 import type { Machines } from "../src/daemon/machines.ts";
 import { Store, type MachineRow } from "../src/daemon/store.ts";

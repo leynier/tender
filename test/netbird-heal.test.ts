@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 const provision = readFileSync(new URL("../src/daemon/provision.sh", import.meta.url), "utf8");
 const script = provision.match(/<<'HEAL'\n([\s\S]*?)\nHEAL\n/)![1]!;

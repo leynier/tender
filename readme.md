@@ -103,10 +103,10 @@ flowchart LR
 ## Development
 
 ```sh
-pnpm install
-pnpm typecheck && pnpm test
-node scripts/gen-rpc.mjs      # after moving vendor/t3code
-pnpm build                    # daemon, CLI, watchdog and web panel into dist/
+bun install
+bun run typecheck && bun test
+bun run gen:rpc               # after moving vendor/t3code
+bun run build                 # AOT daemon & CLI, watchdog and web panel into dist/
 ```
 
 ## Why "tender"

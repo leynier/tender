@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig, readSecret } from "./config.ts";
 import { Store } from "./store.ts";
@@ -45,7 +45,15 @@ if (!defaultProvider) {
   throw new Error(`TENDER_DEFAULT_PROVIDER=${configuredDefault} is not configured (configured: ${[...providers.keys()].join(", ")})`);
 }
 // provision.sh and watchdog.mjs sit next to the bundled daemon; TENDER_ASSETS_DIR for development.
-const assetsDir = process.env.TENDER_ASSETS_DIR ? pathToFileURL(`${process.env.TENDER_ASSETS_DIR.replace(/\/+$/, "")}/`) : new URL("./", import.meta.url);
+// A Bun AOT executable has a virtual import.meta.url, so use its real executable path instead.
+const standaloneExecutable =
+  (typeof Bun !== "undefined" && (Bun as { isStandaloneExecutable?: boolean }).isStandaloneExecutable === true) ||
+  import.meta.url.startsWith("file:///$bunfs/");
+const assetsDir = process.env.TENDER_ASSETS_DIR
+  ? pathToFileURL(`${process.env.TENDER_ASSETS_DIR.replace(/\/+$/, "")}/`)
+  : standaloneExecutable
+    ? pathToFileURL(`${dirname(process.execPath)}/`)
+    : new URL("./", import.meta.url);
 const machines = new Machines(config, store, providers, defaultProvider, loadAssets(assetsDir));
 const monitor = new Monitor(machines);
 const proxies = new ProxyManager(config, machines);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:http";
 import WebSocket, { WebSocketServer } from "ws";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Cache, type Capture } from "../src/daemon/proxy/cache.ts";
 import { Session } from "../src/daemon/proxy/session.ts";
 import type { MachineRuntime, Power } from "../src/daemon/proxy/runtime.ts";

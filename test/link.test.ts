@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ProxyAuth } from "../src/daemon/proxy/auth.ts";
 import { Cache } from "../src/daemon/proxy/cache.ts";
 import type { MachineRuntime, Power } from "../src/daemon/proxy/runtime.ts";

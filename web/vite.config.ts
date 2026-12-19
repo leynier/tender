@@ -10,6 +10,6 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   build: { outDir: path.resolve(import.meta.dirname, "../dist/panel"), emptyOutDir: true, chunkSizeWarningLimit: 800 },
-  // `pnpm dev` here talks to a local daemon's API (set TENDER_API_TOKEN in the browser).
+  // `bun run dev` here talks to a local daemon's API (set TENDER_API_TOKEN in the browser).
   server: { proxy: { "/api": "http://127.0.0.1:47790" } },
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { joinFrame, splitFrame } from "../src/daemon/proxy/frames.ts";
 import * as classify from "../src/policies/classify.ts";
 import { RPC_METHODS } from "../src/policies/generated/rpc.ts";

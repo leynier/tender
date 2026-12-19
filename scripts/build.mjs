@@ -1,7 +1,7 @@
-// Bundles the daemon, the CLI and the machine watchdog into dist/*.mjs, and the web panel into dist/panel.
-import { build } from "esbuild";
+// Compiles the daemon and CLI with Bun AOT, bundles the watchdog for the Node on each machine,
+// and builds the web panel into dist/panel.
 import { execFileSync } from "node:child_process";
-import { readFileSync, cpSync, mkdirSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -15,29 +15,23 @@ if (!commit) {
   }
 }
 const version = `${pkg.version}+${commit}`;
-const common = {
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  target: "node24",
-  sourcemap: false,
-  logLevel: "warning",
-  define: { __TENDER_VERSION__: JSON.stringify(version) },
-  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+const define = ["--define", `__TENDER_VERSION__=${JSON.stringify(version)}`];
+
+const runAsync = async (cmd) => {
+  const proc = Bun.spawn(cmd, { cwd: root, stdout: "ignore", stderr: "inherit" });
+  const code = await proc.exited;
+  if (code !== 0) throw new Error(`command failed (${code}): ${cmd.join(" ")}`);
 };
+
 mkdirSync(join(root, "dist"), { recursive: true });
 await Promise.all([
-  build({ ...common, entryPoints: [join(root, "src/daemon/main.ts")], outfile: join(root, "dist/daemon.mjs") }),
-  build({
-    ...common,
-    entryPoints: [join(root, "src/cli/main.ts")],
-    outfile: join(root, "dist/cli.mjs"),
-    banner: { js: `#!/usr/bin/env node\n${common.banner.js}` },
-  }),
-  // Runs on machines with the Node that ships there: no dependencies, one file.
-  build({ ...common, entryPoints: [join(root, "src/watchdog/main.ts")], outfile: join(root, "dist/watchdog.mjs") }),
+  runAsync(["bun", "compile", "--trim", "src/daemon/main.ts", "--outfile", "dist/daemon", ...define]),
+  runAsync(["bun", "compile", "--trim", "src/cli/main.ts", "--outfile", "dist/cli", ...define]),
+  // The watchdog ships as base64 inside provision.sh, so it stays a small Node script rather than
+  // an AOT executable. It runs on the Node that ships with the machine.
+  runAsync(["bun", "build", "src/watchdog/main.ts", "--outfile", "dist/watchdog.mjs", "--target", "node", "--format", "esm", ...define]),
+  // The web panel (Vite, React, Tailwind CSS, shadcn/ui) into dist/panel.
+  runAsync(["bun", "--filter", "@tender/web", "build"]),
 ]);
-// The web panel (Vite, React, Tailwind, shadcn/ui) into dist/panel.
-execFileSync("pnpm", ["--filter", "@tender/web", "build"], { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
 cpSync(join(root, "src/daemon/provision.sh"), join(root, "dist/provision.sh"));
 console.log(`built ${version}`);

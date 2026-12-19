@@ -50,7 +50,7 @@ export class Panel {
     if (!body) {
       if (file !== "index.html") return false;
       res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
-      res.end("The web panel is not built: run `pnpm build`.\n");
+      res.end("The web panel is not built: run `bun run build`.\n");
       return true;
     }
     // Built assets carry a content hash in their names; the page itself is always revalidated.

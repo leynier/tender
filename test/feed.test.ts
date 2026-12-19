@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { EventFeed, MACHINE_STATE_CHANGED, RpcError, watchMachines } from "../src/daemon/feed.ts";
 import type { MachineRow } from "../src/daemon/store.ts";
 
