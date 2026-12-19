@@ -283,10 +283,28 @@ export function App() {
       {dialog?.kind === "create" && (
         <CreateDialog
           onClose={close}
-          onCreated={(machine, pairing) => {
+          onCreate={({ name, size, provider }) => {
+            close();
+            setBusy((b) => new Set(b).add(name));
+            const id = toast.loading(`Creating ${name}…`);
+            void api<{ machine: Machine; pairing: Pairing }>("POST", "/machines", { name, size, provider })
+              .then((out) => {
+                toast.success(`${name} is ready`, { id });
+                setDialog({ kind: "pair", machine: out.machine, pairing: out.pairing });
+              })
+              .catch((error: Error) => {
+                toast.error(`Create ${name}: ${error.message}`, { id });
+              })
+              .finally(() => {
+                setBusy((b) => {
+                  const next = new Set(b);
+                  next.delete(name);
+                  return next;
+                });
+                void loadMachines();
+                void loadCosts();
+              });
             void loadMachines();
-            void loadCosts();
-            setDialog({ kind: "pair", machine, pairing });
           }}
         />
       )}

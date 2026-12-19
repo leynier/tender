@@ -166,7 +166,13 @@ export function PairDialog({ machine, pairing, onClose }: { machine: Machine; pa
   );
 }
 
-export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (machine: Machine, pairing: Pairing) => void }) {
+export function CreateDialog({
+  onClose,
+  onCreate,
+}: {
+  onClose: () => void;
+  onCreate: (input: { name: string; size: string; provider?: string }) => void;
+}) {
   const [name, setName] = useState("");
   const [size, setSize] = useState("default");
   const [providers, setProviders] = useState<string[]>([]);
@@ -186,17 +192,7 @@ export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCr
       submitLabel="Create machine"
       onClose={onClose}
       submit={async () => {
-        const id = toast.loading(`Creating ${name}…`);
-        try {
-          const out = await api<{ machine: Machine; pairing: Pairing }>("POST", "/machines", { name, size, provider: provider || undefined });
-          toast.success(`${name} is ready`, { id });
-          onCreated(out.machine, out.pairing);
-          // The pairing dialog replaces this one; closing here would close it too.
-          return false;
-        } catch (error) {
-          toast.error(`Create ${name}: ${(error as Error).message}`, { id });
-          return false;
-        }
+        onCreate({ name, size, provider: provider || undefined });
       }}
     >
       <Field label="Name" htmlFor="name" hint="Lowercase letters, digits and dashes, starting with a letter.">
