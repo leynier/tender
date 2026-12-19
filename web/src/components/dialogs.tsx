@@ -6,6 +6,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, machinePath } from "@/lib/api";
 import { SIZES, type Machine, type Pairing } from "@/lib/types";
 
@@ -27,8 +28,39 @@ export interface DialogState {
   pairing?: Pairing;
 }
 
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-input/30 px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+function ChoiceSelect({
+  id,
+  value,
+  onValueChange,
+  options,
+}: {
+  id: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  options: ReadonlyArray<{ value: string; label: ReactNode }>;
+}) {
+  return (
+    <Select
+      value={value}
+      items={options}
+      modal={false}
+      onValueChange={(next) => {
+        if (next !== null) onValueChange(next);
+      }}
+    >
+      <SelectTrigger id={id} className="h-9 w-full bg-input/30">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="start" alignItemWithTrigger={false}>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 function Field({ label, htmlFor, children, hint }: { label: string; htmlFor: string; children: ReactNode; hint?: string }) {
   return (
@@ -150,7 +182,7 @@ export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCr
   return (
     <FormDialog
       title="New machine"
-      description="A cloud sandbox with T3 Code, Claude, OpenCode, Copilot and Antigravity. It takes about a minute."
+      description="A cloud sandbox with T3 Code, Claude, Codex, OpenCode, Copilot and Antigravity. It takes about a minute."
       submitLabel="Create machine"
       onClose={onClose}
       submit={async () => {
@@ -172,21 +204,24 @@ export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCr
       </Field>
       {providers.length > 1 && (
         <Field label="Cloud" htmlFor="provider">
-          <select id="provider" className={selectClass} value={provider} onChange={(e) => setProvider(e.target.value)}>
-            {providers.map((p) => (
-              <option key={p} value={p}>
-                {p === "instabox" ? "instabox.sh" : p === "boat" ? "boat.dev" : p}
-              </option>
-            ))}
-          </select>
+          <ChoiceSelect
+            id="provider"
+            value={provider}
+            onValueChange={setProvider}
+            options={providers.map((p) => ({
+              value: p,
+              label: p === "instabox" ? "instabox.sh" : p === "boat" ? "boat.dev" : p,
+            }))}
+          />
         </Field>
       )}
       <Field label="Size" htmlFor="size">
-        <select id="size" className={selectClass} value={size} onChange={(e) => setSize(e.target.value)}>
-          {SIZES.map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
+        <ChoiceSelect
+          id="size"
+          value={size}
+          onValueChange={setSize}
+          options={SIZES.map((s) => ({ value: s, label: s }))}
+        />
       </Field>
     </FormDialog>
   );
@@ -224,14 +259,19 @@ export function KeepAwakeDialog({ machine, onClose, run }: { machine: Machine; o
       }}
     >
       <Field label="For how long" htmlFor="keep">
-        <select id="keep" className={selectClass} value={value} onChange={(e) => setValue(e.target.value)}>
-          <option value="1">1 hour</option>
-          <option value="4">4 hours</option>
-          <option value="8">8 hours</option>
-          <option value="24">24 hours</option>
-          <option value="forever">Until I stop it</option>
-          <option value="off">Stop keeping it awake</option>
-        </select>
+        <ChoiceSelect
+          id="keep"
+          value={value}
+          onValueChange={setValue}
+          options={[
+            { value: "1", label: "1 hour" },
+            { value: "4", label: "4 hours" },
+            { value: "8", label: "8 hours" },
+            { value: "24", label: "24 hours" },
+            { value: "forever", label: "Until I stop it" },
+            { value: "off", label: "Stop keeping it awake" },
+          ]}
+        />
       </Field>
     </FormDialog>
   );
@@ -248,11 +288,12 @@ export function ResizeDialog({ machine, onClose, run }: { machine: Machine; onCl
       submit={async () => run(machine, "Resize", () => api("POST", machinePath(machine.name, "/resize"), { size }), `${machine.name} is ${size} now`)}
     >
       <Field label="Size" htmlFor="resize">
-        <select id="resize" className={selectClass} value={size} onChange={(e) => setSize(e.target.value)}>
-          {SIZES.map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
+        <ChoiceSelect
+          id="resize"
+          value={size}
+          onValueChange={setSize}
+          options={SIZES.map((s) => ({ value: s, label: s }))}
+        />
       </Field>
     </FormDialog>
   );
@@ -314,14 +355,15 @@ export function ProjectDialog({ machine, onClose, run }: { machine: Machine; onC
         ) : projects.length === 0 ? (
           <p className="text-sm text-muted-foreground">The mini PC's T3 has no project with a Git remote.</p>
         ) : (
-          <select id="project" className={selectClass} value={project} onChange={(e) => setProject(e.target.value)}>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-                {p.repository ? ` (${p.repository})` : ""}
-              </option>
-            ))}
-          </select>
+          <ChoiceSelect
+            id="project"
+            value={project}
+            onValueChange={setProject}
+            options={projects.map((p) => ({
+              value: p.id,
+              label: `${p.name}${p.repository ? ` (${p.repository})` : ""}`,
+            }))}
+          />
         )}
       </Field>
     </FormDialog>
