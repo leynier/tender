@@ -60,10 +60,17 @@ const proxies = new ProxyManager(config, machines);
 monitor.onDrain = proxies.onDrain;
 const peerTokens = Object.fromEntries(config.linkPeers.map((p) => [p.name, readSecret(config, `peer-${p.name}-token`)]));
 const hub = new Hub(config, machines, readSecret(config, "hub-token"), peerTokens);
-machines.on("changed", (row) => hub.linkSoon(row));
+machines.on("changed", (row) => {
+  hub.linkSoon(row);
+  hub.syncModelPrefsSoon(row);
+});
 // A peer that was off when a machine changed (a closed laptop) is linked once both are up.
+// Running machines also pick up a later change to the hub's model picker.
 const linkSweep = setInterval(() => {
-  for (const row of machines.list()) hub.linkSoon(row);
+  for (const row of machines.list()) {
+    hub.linkSoon(row);
+    hub.syncModelPrefsSoon(row);
+  }
 }, 10 * 60_000);
 const costs = new Costs(machines, config.dailyBudget);
 machines.keepAwakeGuard = (row) => costs.overBudget(row);

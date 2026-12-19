@@ -11,6 +11,7 @@ import type { MachineRow } from "./store.ts";
 import { HttpError } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 import { t3Call, t3SubscribeUntil } from "../shared/t3rpc.ts";
+import { catalogFrom, mapModelPrefs, sameFavorites, samePrefs } from "./modelprefs.ts";
 
 type Json = any;
 
@@ -186,6 +187,65 @@ export class Hub {
     void this.ensureLinked(row)
       .catch((error) => log("hub.link_failed", { id: row.id, error: errorMessage(error) }))
       .finally(() => this.linking.delete(row.id));
+  }
+
+  private readonly syncingPrefs = new Set<string>();
+  private readonly lastPrefSync = new Map<string, { at: number; ok: boolean }>();
+
+  /**
+   * Copies the hub's model picker onto a running machine in the background. A failed or incomplete
+   * sync (T3 still probing providers) is tried again after 30 seconds; a good one, after 10 minutes
+   * so a later change on the PC is picked up. Failures never fail create or wake.
+   */
+  syncModelPrefsSoon(row: MachineRow) {
+    if (!this.enabled || row.state !== "running" || !row.upstreamUrl || !row.upstreamToken || this.syncingPrefs.has(row.id)) return;
+    const last = this.lastPrefSync.get(row.id);
+    const wait = last?.ok ? 10 * 60_000 : 30_000;
+    if (last && Date.now() - last.at < wait) return;
+    this.lastPrefSync.set(row.id, { at: Date.now(), ok: false });
+    this.syncingPrefs.add(row.id);
+    void this.syncModelPrefs(row)
+      .then((ok) => this.lastPrefSync.set(row.id, { at: Date.now(), ok }))
+      .catch((error) => log("hub.model_prefs_failed", { id: row.id, name: row.name, error: errorMessage(error) }))
+      .finally(() => this.syncingPrefs.delete(row.id));
+  }
+
+  /** Reads the live hub picker and writes the mapped prefs onto the machine. */
+  async syncModelPrefs(row: MachineRow): Promise<boolean> {
+    if (!this.enabled || row.state !== "running") return false;
+    const hub = this.hub();
+    const machine = this.upstream(row);
+    const [hubSettings, hubConfig, machineSettings, machineConfig] = await Promise.all([
+      t3Call(hub.url, hub.token, "server.getSettings", {}),
+      t3Call(hub.url, hub.token, "server.getConfig", {}),
+      t3Call(machine.url, machine.token, "server.getSettings", {}),
+      t3Call(machine.url, machine.token, "server.getConfig", {}),
+    ]);
+    if (catalogFrom(hubConfig).length === 0 || catalogFrom(machineConfig).length === 0) return false;
+    const mapped = mapModelPrefs(hubSettings, hubConfig, machineSettings, machineConfig);
+    for (const upsert of mapped.customModelUpserts) {
+      await t3Call(machine.url, machine.token, "server.updateSettings", {
+        patch: {},
+        providerInstanceMutation: { operation: "upsert", instanceId: upsert.instanceId, instance: upsert.instance },
+      });
+    }
+    const prefsChanged =
+      !sameFavorites(machineSettings?.favorites, mapped.favorites) ||
+      !samePrefs(machineSettings?.providerModelPreferences, mapped.providerModelPreferences);
+    if (prefsChanged) {
+      await t3Call(machine.url, machine.token, "server.updateSettings", {
+        patch: { favorites: mapped.favorites, providerModelPreferences: mapped.providerModelPreferences },
+      });
+    }
+    if (prefsChanged || mapped.customModelUpserts.length > 0) {
+      log("hub.model_prefs", {
+        id: row.id,
+        name: row.name,
+        favorites: mapped.favorites.length,
+        customModels: mapped.customModelUpserts.length,
+      });
+    }
+    return true;
   }
 
   /** Removes the machine from every target; one that cannot be reached keeps a link that expires. */
