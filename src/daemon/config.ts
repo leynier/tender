@@ -20,7 +20,7 @@ export interface Config {
   /** ccs-remote as machines reach it over NetBird, without a trailing slash or /v1. */
   ccsUrl: string;
   netbirdManagementUrl: string;
-  /** The mini PC's own T3 server, for links and "Add project". Empty disables both. */
+  /** The mini PC's own T3 server, for links, "Add project" and the model picker. Empty disables them. */
   hubT3Url: string;
   /**
    * T3 servers on the user's other computers that every machine is linked into, each with a
