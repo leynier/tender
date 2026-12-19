@@ -49,6 +49,11 @@ export interface Config {
   /** Idle time before a machine sleeps. */
   sleepAfterSecs: number;
   defaultSize: string;
+  /**
+   * Optional directory copied onto every machine at provision. Empty skips the copy.
+   * Compose mounts the host path at `/run/machine-config`.
+   */
+  machineConfigDir: string;
 }
 
 const int = (name: string, fallback: number) => {
@@ -118,6 +123,7 @@ export function loadConfig(): Config {
     maxMachines: int("TENDER_MAX_MACHINES", 4),
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
+    machineConfigDir: (process.env.TENDER_MACHINE_CONFIG_DIR ?? "").trim(),
   };
 }
 

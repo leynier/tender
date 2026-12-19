@@ -12,7 +12,7 @@ ARG TENDER_COMMIT=unknown
 RUN TENDER_COMMIT=$TENDER_COMMIT bun run build
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini tar gzip \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /src/dist ./dist
