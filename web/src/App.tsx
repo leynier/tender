@@ -183,8 +183,8 @@ export function App() {
       ? { value: `${a.trialHoursRemaining}h`, note: "Free trial compute left" }
       : a?.includedHoursRemaining !== null && a?.includedHoursRemaining !== undefined
         ? { value: `${a.includedHoursRemaining.toFixed(0)}h`, note: `of ${a.includedHours?.toFixed(0)}h in your plan, until ${new Date(a.periodEnd!).toLocaleDateString()}` }
-        : a?.provider === "instabox" && a.walletDollars !== null && a.walletDollars !== undefined
-          ? { value: `$${a.walletDollars.toFixed(2)}`, note: `InstaBox ${a.plan ?? ""} credits left` }
+        : a?.provider === "instabox" && a.creditRemainingDollars !== null && a.creditRemainingDollars !== undefined
+          ? { value: `$${a.creditRemainingDollars.toFixed(2)}`, note: `InstaBox ${a.plan ?? ""} allowance left` }
           : { value: "–", note: undefined };
 
   return (

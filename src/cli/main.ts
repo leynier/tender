@@ -110,9 +110,12 @@ function costSummary(r: Json): string {
     else if (a.includedHoursRemaining !== null) {
       lines.push(`${prefix}plan ${a.plan ?? "?"}: ${a.includedHoursRemaining.toFixed(1)} of ${a.includedHours} included machine hours left until ${String(a.periodEnd).slice(0, 10)}.`);
     }
-    if (a.spendMonthDollars !== null && a.spendMonthDollars !== undefined) {
-      const allowance = a.planDollars !== null && a.planDollars !== undefined ? ` (plan allowance $${a.planDollars.toFixed(2)} this month)` : "";
-      lines.push(`${prefix}spent this month: $${a.spendMonthDollars.toFixed(2)}${allowance}.`);
+    if (a.monthSpendDollars !== null && a.monthSpendDollars !== undefined) {
+      const left =
+        a.creditRemainingDollars !== null && a.creditRemainingDollars !== undefined
+          ? `; $${a.creditRemainingDollars.toFixed(2)} allowance left`
+          : "";
+      lines.push(`${prefix}spent this month: $${a.monthSpendDollars.toFixed(2)}${left}.`);
     }
     if (a.walletDollars) lines.push(`${prefix}wallet/credits: $${a.walletDollars.toFixed(2)}.`);
   }
