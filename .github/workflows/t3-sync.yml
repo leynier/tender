@@ -27,8 +27,10 @@ jobs:
         run: |
           latest=$(gh release list -R pingdotgg/t3code --limit 30 --json tagName,publishedAt \
             --jq '[.[] | select(.tagName | contains("nightly"))] | sort_by(.publishedAt) | last | .tagName')
-          git -C vendor/t3code fetch --depth 1 origin "+refs/tags/*:refs/tags/*" --no-recurse-submodules || true
-          current=$(git -C vendor/t3code describe --tags --exact-match --match "v*-nightly.*" 2>/dev/null || echo none)
+          sha=$(git -C vendor/t3code rev-parse HEAD)
+          current=$(git -C vendor/t3code ls-remote --tags origin "v*-nightly.*" \
+            | awk -v sha="$sha" '$1 == sha { sub("^refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2; exit }')
+          current=${current:-none}
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "current=$current" >> "$GITHUB_OUTPUT"
           echo "pinned $current, latest $latest"

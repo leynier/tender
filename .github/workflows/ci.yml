@@ -34,9 +34,17 @@ jobs:
         with:
           submodules: true
           fetch-depth: 1
-      - name: Fetch the pinned T3 tag
+      - name: Resolve the pinned T3 tag
         if: steps.pr_check.outputs.skip != 'true'
-        run: git -C vendor/t3code fetch --depth 1 origin "+refs/tags/*:refs/tags/*" --no-recurse-submodules || true
+        run: |
+          sha=$(git -C vendor/t3code rev-parse HEAD)
+          tag=$(git -C vendor/t3code ls-remote --tags origin "v*-nightly.*" \
+            | awk -v sha="$sha" '$1 == sha { sub("^refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2; exit }')
+          if [ -n "$tag" ]; then
+            git -C vendor/t3code tag -f "$tag" HEAD
+          else
+            git -C vendor/t3code fetch --depth 1 origin "+refs/tags/*:refs/tags/*" --no-recurse-submodules || true
+          fi
       - uses: oven-sh/setup-bun@v2
         if: steps.pr_check.outputs.skip != 'true'
         with:
