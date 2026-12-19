@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { machineRevision, packMachineConfig } from "../src/daemon/machineconfig.ts";
+import { provisionAssignments } from "../src/daemon/machines.ts";
 
 describe("packMachineConfig", () => {
   it("skips a missing, empty, or unset directory", () => {
@@ -39,5 +41,19 @@ describe("machineRevision", () => {
     expect(machineRevision("assets", "")).toBe(base);
     expect(machineRevision("assets2", "")).not.toBe(base);
     expect(machineRevision("assets", "cfg")).not.toBe(base);
+  });
+});
+
+describe("provisionAssignments", () => {
+  it("keeps a machine-config tar out of the environment so mkdir can still run", () => {
+    const blob = "A".repeat(200_000);
+    const dir = mkdtempSync(join(tmpdir(), "tender-arg-max-"));
+    const script = `${provisionAssignments({ MACHINE_NAME: "testing", MACHINE_CONFIG_B64: blob })}
+mkdir -p "$1/ok"
+test "\${#MACHINE_CONFIG_B64}" -eq 200000
+bash -c 'test -z "\${MACHINE_CONFIG_B64:-}"'
+`;
+    execFileSync("bash", ["-s", dir], { input: script, encoding: "utf8" });
+    execFileSync("bash", ["-lc", 'test -d "$1/ok"', "check", dir]);
   });
 });

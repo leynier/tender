@@ -339,10 +339,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       vars.MACHINE_CONFIG_HASH = packed.hash;
     }
     // Secrets travel in the script body, not in the command's recorded environment.
-    const exports = Object.entries(vars)
-      .map(([key, value]) => `export ${key}=${shellQuote(value)}`)
-      .join("\n");
-    const script = `${exports}\n${this.assets.provisionScript}`;
+    const script = `${provisionAssignments(vars)}\n${this.assets.provisionScript}`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
@@ -625,4 +622,14 @@ export class Machines extends EventEmitter<MachineEvents> {
 const ANTIGRAVITY_TOKEN_FILE = "~/.gemini/antigravity-cli/antigravity-oauth-token";
 const ANTIGRAVITY_KEY = "antigravity-oauth-token";
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+/**
+ * Linux rejects a single environment string over 128 KiB. The machine-config tar is larger than
+ * that, so it stays a shell variable: exporting it makes the next `mkdir` fail with E2BIG.
+ */
+export const provisionAssignments = (vars: Record<string, string>) =>
+  Object.entries(vars)
+    .map(([key, value]) =>
+      key === "MACHINE_CONFIG_B64" ? `${key}=${shellQuote(value)}` : `export ${key}=${shellQuote(value)}`,
+    )
+    .join("\n");
 const tail = (text: string) => text.trim().split("\n").slice(-8).join("\n").slice(-1500);
