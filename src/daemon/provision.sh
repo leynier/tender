@@ -15,7 +15,8 @@
 #   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (secret-safe: written 0600)
 #   ENABLE_COPILOT  1 to add Copilot (ACP registry) as a provider; it reads COPILOT_GITHUB_TOKEN
 #   ANTIGRAVITY_TOKEN_B64  a kept Antigravity sign-in, written when the machine has none
-#   MACHINE_CONFIG_B64     optional gzip tar of a host directory; empty skips the copy
+#   MACHINE_CONFIG_B64     optional gzip tar of a host directory; empty skips the copy.
+#                          Left unexported: a value over 128 KiB cannot go in the environment.
 #   MACHINE_CONFIG_HASH    hash of that tar; an unchanged hash skips unpack and install.sh
 # Prints one JSON line last: {"environmentId", "t3Version", "upstreamToken"?}.
 set -euo pipefail
