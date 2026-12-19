@@ -44,6 +44,8 @@ export interface Config {
   keyFile: string;
   /** Machines placement may have in all before it stops creating new ones. */
   maxMachines: number;
+  /** Days a boat machine may sleep before tender wakes it to keep its disk; 0 turns it off. */
+  boatRefreshDays: number;
   /** Dollars a day for every machine together; past it keep-awake holds are dropped. */
   dailyBudget: number | null;
   /** Idle time before a machine sleeps. */
@@ -121,6 +123,7 @@ export function loadConfig(): Config {
     keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
     dailyBudget: dollars("TENDER_DAILY_BUDGET"),
     maxMachines: int("TENDER_MAX_MACHINES", 4),
+    boatRefreshDays: int("TENDER_BOAT_REFRESH_DAYS", 13),
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
     machineConfigDir: (process.env.TENDER_MACHINE_CONFIG_DIR ?? "").trim(),

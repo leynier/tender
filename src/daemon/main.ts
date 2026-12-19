@@ -24,6 +24,7 @@ import { log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
 import { EventFeed, watchMachines } from "./feed.ts";
+import { DiskKeeper } from "./diskkeeper.ts";
 
 const config = loadConfig();
 const apiToken = readSecret(config, "api-token", true);
@@ -77,6 +78,10 @@ machines.keepAwakeGuard = (row) => costs.overBudget(row);
 // Each provider's meter, every 5 minutes: daily totals, budgets, and a forgotten keep-awake the same day.
 const costSweep = setInterval(() => void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) })), 5 * 60_000);
 void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) }));
+// boat machines asleep close to 14 days are woken once so boat keeps their disks.
+const diskKeeper = new DiskKeeper(machines, config.boatRefreshDays);
+const diskSweep = setInterval(() => void diskKeeper.sweep(), 60 * 60_000);
+const firstDiskSweep = setTimeout(() => void diskKeeper.sweep(), 2 * 60_000);
 const placement = new Placement(machines, monitor, hub, costs, config.maxMachines);
 const events = new Events(machines, monitor, costs);
 const feed = new EventFeed();
@@ -165,6 +170,8 @@ const shutdown = (signal: string) => {
   monitor.stop();
   clearInterval(linkSweep);
   clearInterval(costSweep);
+  clearInterval(diskSweep);
+  clearTimeout(firstDiskSweep);
   front?.stop();
   panelServer.close();
   events.close();
