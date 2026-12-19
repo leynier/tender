@@ -541,7 +541,10 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
-server.listen(WATCHDOG_PORT, "0.0.0.0", () => log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`));
+// InstaBox public ports reach the watchdog directly; boat's relay wants loopback.
+server.listen(WATCHDOG_PORT, config.provider === "instabox" ? "0.0.0.0" : "127.0.0.1", () =>
+  log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`),
+);
 async function loop() {
   await tick().catch((e) => log("tick failed", (e as Error).message));
   setTimeout(loop, TICK_MS);

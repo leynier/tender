@@ -107,8 +107,14 @@ if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
   (umask 077 && printf '%s' "$ANTIGRAVITY_TOKEN_B64" | base64 -d >"$ag_token")
   restart_t3=1
 fi
-dropin_body="[Service]
-Environment=T3CODE_HOST=0.0.0.0
+dropin_body="[Service]"
+# InstaBox public ports reach the service directly, so it must listen on every interface. Boat's
+# relay binds the sandbox's own address and needs T3 on loopback only.
+if [ "${STOP_PROVIDER:-boat}" = "instabox" ]; then
+  dropin_body="$dropin_body
+Environment=T3CODE_HOST=0.0.0.0"
+fi
+dropin_body="$dropin_body
 EnvironmentFile=-$env_file"
 if [ "$(cat "$dropin/tender.conf" 2>/dev/null || true)" != "$dropin_body" ]; then
   printf '%s\n' "$dropin_body" >"$dropin/tender.conf"
