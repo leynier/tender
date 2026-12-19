@@ -184,7 +184,7 @@ export function App() {
       : a?.includedHoursRemaining !== null && a?.includedHoursRemaining !== undefined
         ? { value: `${a.includedHoursRemaining.toFixed(0)}h`, note: `of ${a.includedHours?.toFixed(0)}h in your plan, until ${new Date(a.periodEnd!).toLocaleDateString()}` }
         : a?.provider === "instabox" && a.creditRemainingDollars !== null && a.creditRemainingDollars !== undefined
-          ? { value: `$${a.creditRemainingDollars.toFixed(2)}`, note: `InstaBox ${a.plan ?? ""} allowance left` }
+          ? { value: `$${a.creditRemainingDollars.toFixed(2)}`, note: `instabox.sh ${a.plan ?? ""} allowance left` }
           : { value: "–", note: undefined };
 
   return (

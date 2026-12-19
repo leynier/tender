@@ -20,7 +20,7 @@ const readBody = (req: IncomingMessage) =>
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
   });
 
-/** A small stand-in for the InstaBox API: one machine, one operation at a time. */
+/** A small stand-in for the instabox.sh API: one machine, one operation at a time. */
 async function mockInstabox() {
   const requests: Recorded[] = [];
   const servers: Server[] = [];

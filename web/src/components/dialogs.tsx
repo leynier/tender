@@ -175,7 +175,7 @@ export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCr
           <select id="provider" className={selectClass} value={provider} onChange={(e) => setProvider(e.target.value)}>
             {providers.map((p) => (
               <option key={p} value={p}>
-                {p === "instabox" ? "InstaBox" : p === "boat" ? "boat.dev" : p}
+                {p === "instabox" ? "instabox.sh" : p === "boat" ? "boat.dev" : p}
               </option>
             ))}
           </select>

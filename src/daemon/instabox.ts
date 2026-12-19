@@ -1,7 +1,7 @@
-// InstaBox (https://instabox.sh) as a tender provider. A machine sleeps by pausing (memory and
+// instabox.sh (https://instabox.sh) as a tender provider. A machine sleeps by pausing (memory and
 // processes kept), so a later resume is warm and quick; a size change stops it and starts it again
 // at the new size. The watchdog stops a machine through tender's internal sleep route because
-// InstaBox keeps no API credential on the machine.
+// instabox.sh keeps no API credential on the machine.
 
 import { randomUUID } from "node:crypto";
 import {
@@ -16,7 +16,7 @@ import {
   type Usage,
 } from "./provider.ts";
 
-/** InstaBox list prices, in dollars per hour. */
+/** instabox.sh list prices, in dollars per hour. */
 const VCPU_DOLLARS_PER_HOUR = 0.004;
 const MEM_DOLLARS_PER_GIB_HOUR = 0.00225;
 
@@ -477,7 +477,7 @@ export class Instabox implements Provider {
 
   async extend(): Promise<void> {}
 
-  /** True when `size` is a size InstaBox offers. */
+  /** True when `size` is a size instabox.sh offers. */
   static sizeOfSpec = sizeOf;
   static isSize = isMachineSize;
 }

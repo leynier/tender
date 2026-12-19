@@ -68,7 +68,7 @@ const feed = new EventFeed();
 watchMachines(feed, machines);
 const startedAt = Date.now();
 
-// A machine left mid-wake or mid-create by a restart is settled by the monitor's next boat poll.
+// A machine left mid-wake or mid-create by a restart is settled by the monitor's next provider poll.
 for (const row of machines.list()) {
   if (row.state === "waking") store.updateMachine(row.id, { state: "running" });
 }

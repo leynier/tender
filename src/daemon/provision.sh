@@ -108,7 +108,7 @@ if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
   restart_t3=1
 fi
 dropin_body="[Service]"
-# InstaBox public ports reach the service directly, so it must listen on every interface. Boat's
+# instabox.sh public ports reach the service directly, so it must listen on every interface. Boat's
 # relay binds the sandbox's own address and needs T3 on loopback only.
 if [ "${STOP_PROVIDER:-boat}" = "instabox" ]; then
   dropin_body="$dropin_body
@@ -120,7 +120,7 @@ if [ "$(cat "$dropin/tender.conf" 2>/dev/null || true)" != "$dropin_body" ]; the
   printf '%s\n' "$dropin_body" >"$dropin/tender.conf"
   restart_t3=1
 fi
-# 4. T3 as a user service that survives resumes. Boat leaves linger on; InstaBox machines may not.
+# 4. T3 as a user service that survives resumes. Boat leaves linger on; instabox.sh machines may not.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
   sudo loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || true

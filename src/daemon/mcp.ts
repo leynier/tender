@@ -40,7 +40,7 @@ const SERVER_INFO = { name: "tender", version: TENDER_VERSION };
 /** Tools and event types change only with a new tender release. */
 const CACHE = { ttlMs: 3_600_000, cacheScope: "private" };
 const INSTRUCTIONS =
-  "tender runs T3 Code machines on boat.dev or InstaBox that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
+  "tender runs T3 Code machines on boat.dev or instabox.sh that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 const providerArg = {
@@ -89,7 +89,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     {
       name: "create_machine",
       description:
-        "Create a machine: a boat.dev or InstaBox sandbox running T3 Code with Claude and Codex through ccs-remote. Answers in a few seconds with the machine still creating and a job; it is ready in about a minute, and wait_for_job with that job returns the machine and its pairing URL. Several machines can be created at once.",
+        "Create a machine: a boat.dev or instabox.sh sandbox running T3 Code with Claude and Codex through ccs-remote. Answers in a few seconds with the machine still creating and a job; it is ready in about a minute, and wait_for_job with that job returns the machine and its pairing URL. Several machines can be created at once.",
       inputSchema: {
         type: "object",
         properties: {

@@ -1,4 +1,4 @@
-// tender watchdog. Runs on the boat sandbox next to the T3 server and stops the sandbox once no
+// tender watchdog. Runs on the cloud sandbox next to the T3 server and stops the sandbox once no
 // agent works and nobody used it for `sleepAfterSecs`. It lives on the machine, so machines finish
 // their work and then sleep even when tender is down.
 //
@@ -541,7 +541,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
-// InstaBox public ports reach the watchdog directly; boat's relay wants loopback.
+// instabox.sh public ports reach the watchdog directly; boat's relay wants loopback.
 server.listen(WATCHDOG_PORT, config.provider === "instabox" ? "0.0.0.0" : "127.0.0.1", () =>
   log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`),
 );

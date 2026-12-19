@@ -88,7 +88,7 @@ export class Costs {
     return this.refresh();
   }
 
-  /** Reads boat's meter for every machine and applies budgets. One refresh at a time. */
+  /** Reads each provider's meter for every machine and applies budgets. One refresh at a time. */
   refresh(): Promise<CostReport> {
     this.refreshing ??= this.read().finally(() => {
       this.refreshing = null;

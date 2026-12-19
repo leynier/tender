@@ -340,7 +340,7 @@ export function cloneDirectoryName(url: string): string {
   return last.endsWith(".git") ? last.slice(0, -4) : last;
 }
 
-/** "Clone over HTTPS": a new machine has no SSH key; HTTPS uses boat's GitHub sign-in. */
+/** "Clone over HTTPS": a new machine has no SSH key; on boat, HTTPS uses boat's GitHub sign-in. */
 export function httpsCloneUrl(url: string): string {
   const u = url.trim();
   let host: string | undefined;

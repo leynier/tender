@@ -28,7 +28,7 @@ export class WatchdogError extends Error {
   }
 }
 
-/** Talks to a machine's watchdog through its public boat URL, with the machine's secret. */
+/** Talks to a machine's watchdog through its public provider URL, with the machine's secret. */
 export class WatchdogClient {
   private readonly url: string;
   private readonly secret: string;

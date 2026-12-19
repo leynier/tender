@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 
 type Json = any;
 
-const HELP = `tender: sleep-aware T3 Code machines on boat.dev or InstaBox
+const HELP = `tender: sleep-aware T3 Code machines on boat.dev or instabox.sh
 
 Usage: tender <command> [args]
 
