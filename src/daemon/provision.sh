@@ -18,15 +18,95 @@
 # Prints one JSON line last: {"environmentId", "t3Version", "upstreamToken"?}.
 set -euo pipefail
 
+# Images ship older agent CLIs, and instabox ships no Antigravity. Keep the user-local
+# copies first so T3 and login shells do not pick the image's.
+export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
 t3="$HOME/.local/bin/t3"
 dir="$HOME/.tender"
 units="$HOME/.config/systemd/user"
 dropin="$units/t3code.service.d"
-mkdir -p "$dir" "$units" "$dropin" "$HOME/.t3/userdata" "$HOME/.codex"
+mkdir -p "$dir" "$units" "$dropin" "$HOME/.t3/userdata" "$HOME/.codex" "$HOME/.local/bin" "$HOME/.opencode/bin"
 chmod 700 "$dir"
 live=0
 [ "${T3_VERSION:--}" != - ] || live=1
 restart_t3=0
+
+# First x.y.z in a CLI --version line.
+cli_semver() { printf '%s\n' "${1:-}" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true; }
+cli_current() {
+  [ -x "$1" ] || return 0
+  cli_semver "$("$1" --version 2>/dev/null || true)"
+}
+# Missing binary always needs an install. A known latest upgrades; an unknown latest keeps a working copy.
+needs_cli() {
+  local current
+  current="$(cli_current "$1")"
+  [ -n "$current" ] || return 0
+  [ -n "${2:-}" ] || return 1
+  [ "$current" != "$2" ]
+}
+json_field() {
+  node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      try {
+        const j = JSON.parse(s);
+        const key = process.argv[1];
+        let v = j[key];
+        if (key === "tag_name") v = String(v || "").replace(/^rust-v/, "");
+        process.stdout.write(v == null ? "" : String(v));
+      } catch {
+        process.stdout.write("");
+      }
+    });
+  ' "$1"
+}
+latest_text() { curl -fsSL --max-time 15 "$1" 2>/dev/null || true; }
+# Ignore a latest value that is not a version, so a failed lookup keeps a working install.
+cli_latest() {
+  local version
+  version="$(cli_semver "${1:-}")"
+  printf '%s\n' "$version"
+}
+agy_platform() {
+  local arch
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *)
+      echo "Antigravity does not support $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+  if [ -f /lib/libc.musl-x86_64.so.1 ] || [ -f /lib/libc.musl-aarch64.so.1 ] || ldd /bin/ls 2>&1 | grep -q musl; then
+    printf 'linux_%s_musl\n' "$arch"
+  else
+    printf 'linux_%s\n' "$arch"
+  fi
+}
+install_logged() {
+  local label="$1" log="$2"
+  shift 2
+  if ! "$@" >"$dir/$log" 2>&1; then
+    echo "$label install failed" >&2
+    tail -n 40 "$dir/$log" >&2
+    exit 1
+  fi
+  restart_t3=1
+}
+require_cli() {
+  local label="$1" bin="$2" latest="$3" current
+  current="$(cli_current "$bin")"
+  if [ -z "$current" ]; then
+    echo "$label is not installed at $bin" >&2
+    exit 1
+  fi
+  if [ -n "$latest" ] && [ "$current" != "$latest" ]; then
+    echo "$label is $current, latest is $latest" >&2
+    exit 1
+  fi
+}
 
 # 1. T3, pinned. Restarted only when something it runs on changed: a restart drops every client.
 if [ "$live" = 0 ] && [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$T3_VERSION" ]; then
@@ -37,6 +117,55 @@ if [ "$live" = 0 ] && [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$T3_VER
   fi
   restart_t3=1
 fi
+
+# Agent CLIs, latest from each vendor. T3 is restarted when a binary changes.
+claude_bin="$HOME/.local/bin/claude"
+claude_latest="$(cli_latest "$(latest_text https://downloads.claude.ai/claude-code-releases/latest)")"
+if needs_cli "$claude_bin" "$claude_latest"; then
+  install_logged "Claude Code" claude-install.log bash -c 'curl -fsSL https://claude.ai/install.sh | bash -s -- latest'
+fi
+require_cli "Claude Code" "$claude_bin" "$claude_latest"
+
+codex_bin="$HOME/.local/bin/codex"
+codex_latest="$(cli_latest "$(latest_text https://releases.openai.com/codex/channels/latest | json_field tag_name)")"
+if needs_cli "$codex_bin" "$codex_latest"; then
+  install_logged "Codex" codex-install.log bash -c 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=true sh'
+fi
+require_cli "Codex" "$codex_bin" "$codex_latest"
+
+# OpenCode 2: T3 Code's current adapter. Images still put 1.x on PATH, so 2.x lives in ~/.opencode/bin.
+opencode_bin="$HOME/.opencode/bin/opencode"
+opencode_latest="$(cli_latest "$(latest_text https://opencode.ai/update/api/latest/cli/npm | json_field version)")"
+opencode_current="$(cli_current "$opencode_bin")"
+case "$opencode_current" in
+  2.*) ;;
+  *) opencode_current="" ;;
+esac
+if [ -z "$opencode_current" ] || { [ -n "$opencode_latest" ] && [ "$opencode_current" != "$opencode_latest" ]; }; then
+  install_logged "OpenCode 2" opencode-install.log bash -c 'curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path'
+fi
+require_cli "OpenCode 2" "$opencode_bin" "$opencode_latest"
+case "$(cli_current "$opencode_bin")" in
+  2.*) ;;
+  *)
+    echo "OpenCode 2 is not installed at $opencode_bin" >&2
+    exit 1
+    ;;
+esac
+
+agy_bin="$HOME/.local/bin/agy"
+agy_latest="$(cli_latest "$(latest_text "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$(agy_platform).json" | json_field version)")"
+if [ ! -x "$agy_bin" ]; then
+  install_logged "Antigravity" agy-install.log bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+elif needs_cli "$agy_bin" "$agy_latest"; then
+  if "$agy_bin" update >"$dir/agy-install.log" 2>&1; then
+    restart_t3=1
+  else
+    rm -f "$agy_bin"
+    install_logged "Antigravity" agy-install.log bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
+  fi
+fi
+require_cli "Antigravity" "$agy_bin" "$agy_latest"
 
 # 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
 settings="$HOME/.t3/userdata/settings.json"
@@ -107,7 +236,8 @@ if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
   (umask 077 && printf '%s' "$ANTIGRAVITY_TOKEN_B64" | base64 -d >"$ag_token")
   restart_t3=1
 fi
-dropin_body="[Service]"
+dropin_body="[Service]
+Environment=PATH=$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 # instabox public ports reach the service directly, so it must listen on every interface. boat's
 # relay binds the sandbox's own address and needs T3 on loopback only.
 if [ "${STOP_PROVIDER:-boat}" = "instabox" ]; then
