@@ -22,6 +22,7 @@ import type { DialogKind, Runner } from "./dialogs";
 function activity(m: Machine): { text: string; tone: "awake" | "busy" | "asleep" | "error" } {
   if (m.state === "error") return { text: m.lastError ? `Error: ${m.lastError}` : "Error", tone: "error" };
   if (m.state === "sleeping") return { text: "Asleep", tone: "asleep" };
+  if (m.state === "creating") return { text: "Creating…", tone: "busy" };
   if (m.state !== "running") return { text: m.state[0]!.toUpperCase() + m.state.slice(1), tone: "busy" };
   const w = m.watchdog;
   if (!w) return { text: "Awake", tone: "awake" };
@@ -201,6 +202,7 @@ export function MachineCard(props: {
   const [expanded, setExpanded] = useState(false);
   const a = activity(m);
   const asleep = m.state === "sleeping";
+  const locked = busy || m.state === "creating" || m.state === "deleting";
   return (
     <Card className="gap-0 py-0">
       <CardContent className="grid gap-4 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
@@ -233,23 +235,23 @@ export function MachineCard(props: {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => props.pair(m)}>
+            <Button variant="outline" size="sm" disabled={locked} onClick={() => props.pair(m)}>
               <QrCode /> Pair
             </Button>
             {asleep ? (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => run(m, "Wake", () => api("POST", machinePath(m.name, "/wake")), `${m.name} is awake`)}>
+              <Button variant="outline" size="sm" disabled={locked} onClick={() => run(m, "Wake", () => api("POST", machinePath(m.name, "/wake")), `${m.name} is awake`)}>
                 <Sun /> Wake
               </Button>
             ) : (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => open("sleep", m)}>
+              <Button variant="outline" size="sm" disabled={locked} onClick={() => open("sleep", m)}>
                 <Moon /> Sleep
               </Button>
             )}
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => open("keep", m)}>
+            <Button variant="outline" size="sm" disabled={locked} onClick={() => open("keep", m)}>
               <Timer /> Keep awake
             </Button>
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="icon-sm" aria-label="More actions" disabled={busy} />}>
+              <DropdownMenuTrigger render={<Button variant="outline" size="icon-sm" aria-label="More actions" disabled={locked} />}>
                 <Ellipsis />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
