@@ -65,6 +65,7 @@ export function recordedStream(tag: string): Recording | null {
     case "pullRequests.subscribeLinkedThreadRefreshes":
       return "all";
     case "scheduledTasks.subscribe":
+    case "homeWidgets.subscribe":
     case "workflows.counts":
     case "subscribeProjectClones":
     case "subscribeDeviceState":
@@ -115,8 +116,10 @@ const RECORDED_UNARY = new Set([
   "pullRequests.summary",
   "pullRequests.detail",
   "pullRequests.checks",
+  "pullRequests.artifacts",
   "pullRequests.routing",
   "sourceControl.lookupRepository",
+  "sourceControl.publishHost",
   "device.list",
   // Newer than t3boat's list: reads T3 Code makes on its own as it connects or opens a chat.
   "server.getProviderRuntimeModeLimits",
@@ -237,8 +240,11 @@ const USER_ACTIONS = new Set([
   "peerLinks.unlink",
   "peerLinks.answerRequest",
   "guestShare.create",
+  "homeWidgets.applyEdits",
+  "homeWidgets.delete",
   "cloud.installRelayClient",
   "secrets.answerRequest",
+  "secrets.storePasted",
 ]);
 const PULL_REQUEST_WRITES = new Set([
   "setFilesViewed",

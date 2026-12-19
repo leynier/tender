@@ -6,28 +6,30 @@
   "description": "Sleep-aware T3 Code machines on boat.dev and instabox.sh, run as a headless service",
   "license": "MIT",
   "engines": {
-    "node": ">=24"
+    "bun": ">=1.5.0"
   },
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "bun@1.5.0",
+  "workspaces": [
+    "web"
+  ],
   "bin": {
-    "tender": "dist/cli.mjs"
+    "tender": "dist/cli"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "gen:rpc": "node scripts/gen-rpc.mjs",
-    "typecheck": "tsc --noEmit && pnpm --filter @tender/web typecheck",
-    "test": "vitest run",
-    "dev": "node --no-warnings src/daemon/main.ts"
+    "build": "bun scripts/build.mjs",
+    "gen:rpc": "bun scripts/gen-rpc.mjs",
+    "typecheck": "tsc --noEmit && bun --filter @tender/web typecheck",
+    "test": "bun test",
+    "dev": "bun src/daemon/main.ts"
   },
   "dependencies": {
     "ws": "8.23.2"
   },
   "devDependencies": {
+    "@types/bun": "^1.5.0",
     "@types/node": "24.10.1",
     "@types/ws": "8.18.2",
     "effect": "4.2.0",
-    "esbuild": "0.27.0",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "typescript": "5.9.3"
   }
 }

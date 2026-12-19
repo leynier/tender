@@ -5,24 +5,56 @@ on:
   pull_request:
 permissions:
   contents: read
+  pull-requests: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # A merged PR already ran this workflow; skip the duplicate run on the merge/squash commit.
+      # Direct pushes to main have no merged PR associated with the commit, so they still run.
+      - name: Skip if push came from a merged PR
+        id: pr_check
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '[.[] | select(.merged_at != null)] | length')
+          if [ "$count" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping CI: commit ${{ github.sha }} came from a merged pull request."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.pr_check.outputs.skip != 'true'
         with:
           submodules: true
           fetch-depth: 1
       - name: Fetch the pinned T3 tag
+        if: steps.pr_check.outputs.skip != 'true'
         run: git -C vendor/t3code fetch --depth 1 origin "+refs/tags/*:refs/tags/*" --no-recurse-submodules || true
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
+        if: steps.pr_check.outputs.skip != 'true'
         with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          bun-version-file: package.json
+      - uses: actions/cache@v6
+        if: steps.pr_check.outputs.skip != 'true'
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+      - if: steps.pr_check.outputs.skip != 'true'
+        run: bun install --frozen-lockfile
       - name: Generated RPC list matches vendor/t3code
-        run: node scripts/gen-rpc.mjs && git diff --exit-code src/policies/generated
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+        if: steps.pr_check.outputs.skip != 'true'
+        run: bun run gen:rpc && git diff --exit-code src/policies/generated
+      - if: steps.pr_check.outputs.skip != 'true'
+        run: bun run typecheck
+      - if: steps.pr_check.outputs.skip != 'true'
+        run: bun test
+      - if: steps.pr_check.outputs.skip != 'true'
+        run: bun run build

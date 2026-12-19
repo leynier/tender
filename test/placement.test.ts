@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { choose, type Candidate } from "../src/daemon/placement.ts";
 
 const m = (

@@ -69,10 +69,10 @@ logs:
 	docker compose logs --follow --tail 100 tender
 
 test:
-	pnpm vitest run
+	bun test
 
 typecheck:
-	pnpm tsc --noEmit
+	bun run typecheck
 
 gen:
-	node scripts/gen-rpc.mjs
+	bun run gen:rpc

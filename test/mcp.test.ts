@@ -1,6 +1,6 @@
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ApiDeps } from "../src/daemon/api.ts";
 import { EventFeed, MACHINE_STATE_CHANGED } from "../src/daemon/feed.ts";
 import { registerMcp } from "../src/daemon/mcp.ts";
