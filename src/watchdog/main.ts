@@ -49,6 +49,12 @@ interface Config {
   t3Token: string;
   sleepAfterSecs: number;
   sandbox: string;
+  /** How this machine sleeps: `boat` runs the boat CLI; `instabox` calls tender's sleep route. */
+  provider?: "boat" | "instabox";
+  /** Tender's API base reachable from an InstaBox machine (its NetBird address). */
+  controlUrl?: string | null;
+  /** This machine's id in tender, for the sleep callback. */
+  machineId?: string | null;
   /** ccs-remote for Codex, without /v1; null leaves Codex alone. */
   codexBaseUrl?: string | null;
 }
@@ -360,6 +366,23 @@ function stopSelf() {
   markStopping(acked ? "stopping sandbox" : "stopping sandbox without tender's ack");
   selfStopAt = stopRequestedAt;
   const started = stopRequestedAt;
+  if (config.provider === "instabox" && config.controlUrl && config.machineId) {
+    const url = `${config.controlUrl.replace(/\/+$/, "")}/internal/machines/${encodeURIComponent(config.machineId)}/sleep`;
+    fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.secret}`, "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(STOP_SETTLE_MS),
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`tender answered ${res.status}`);
+      })
+      .catch((e) => {
+        log("tender stop failed", (e as Error).message);
+        if (phase === "stopping" && stopRequestedAt === started) stopFailedNow();
+      });
+    return;
+  }
   boat(["stop", config.sandbox], STOP_SETTLE_MS).catch((e) => {
     log("boat stop failed", (e as Error).message);
     if (phase === "stopping" && stopRequestedAt === started) stopFailedNow();
@@ -535,7 +558,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
-server.listen(WATCHDOG_PORT, "127.0.0.1", () => log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`));
+server.listen(WATCHDOG_PORT, "0.0.0.0", () => log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`));
 async function loop() {
   await tick().catch((e) => log("tick failed", (e as Error).message));
   setTimeout(loop, TICK_MS);

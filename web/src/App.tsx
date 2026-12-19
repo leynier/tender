@@ -183,7 +183,9 @@ export function App() {
       ? { value: `${a.trialHoursRemaining}h`, note: "Free trial compute left" }
       : a?.includedHoursRemaining !== null && a?.includedHoursRemaining !== undefined
         ? { value: `${a.includedHoursRemaining.toFixed(0)}h`, note: `of ${a.includedHours?.toFixed(0)}h in your plan, until ${new Date(a.periodEnd!).toLocaleDateString()}` }
-        : { value: "–", note: undefined };
+        : a?.provider === "instabox" && a.walletDollars !== null && a.walletDollars !== undefined
+          ? { value: `$${a.walletDollars.toFixed(2)}`, note: `InstaBox ${a.plan ?? ""} credits left` }
+          : { value: "–", note: undefined };
 
   return (
     <div className="min-h-svh">
@@ -209,7 +211,7 @@ export function App() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => void loadCosts(true).then(() => toast.success("Costs refreshed from boat"))}>
+            <Button variant="outline" onClick={() => void loadCosts(true).then(() => toast.success("Costs refreshed"))}>
               <RefreshCw /> Refresh costs
             </Button>
             <Button onClick={() => open("create")}>
@@ -234,7 +236,7 @@ export function App() {
           ) : machines.length === 0 ? (
             <Card>
               <CardContent className="grid justify-items-start gap-3 py-6">
-                <p className="text-muted-foreground">Create a machine to run T3 Code on boat.dev. It is linked into your T3 apps and sleeps when nobody uses it.</p>
+                <p className="text-muted-foreground">Create a machine to run T3 Code in the cloud. It is linked into your T3 apps and sleeps when nobody uses it.</p>
                 <Button onClick={() => open("create")}>
                   <Plus /> New machine
                 </Button>

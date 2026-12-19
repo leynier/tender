@@ -6,6 +6,8 @@
 #   T3_VERSION      release to run, or "-" to leave T3 as it is (live script update)
 #   MACHINE_NAME    shown to other devices (T3 Connect, linked environments)
 #   SANDBOX_ID      the sandbox's own id, for the watchdog's `boat stop`
+#   STOP_PROVIDER   boat or instabox: how the watchdog asks for sleep
+#   CONTROL_URL TENDER_MACHINE_ID  tender's API and this machine's id, for an InstaBox watchdog
 #   WATCHDOG_SECRET bearer the daemon uses on the watchdog
 #   SLEEP_AFTER     idle seconds before the watchdog drains
 #   MINT_UPSTREAM   1 to issue the proxy's long-lived T3 session (first provision only)
@@ -107,12 +109,17 @@ if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
   restart_t3=1
 fi
 dropin_body="[Service]
+Environment=T3CODE_HOST=0.0.0.0
 EnvironmentFile=-$env_file"
 if [ "$(cat "$dropin/tender.conf" 2>/dev/null || true)" != "$dropin_body" ]; then
   printf '%s\n' "$dropin_body" >"$dropin/tender.conf"
   restart_t3=1
 fi
-# 4. T3 as a user service that survives resumes (linger is on for `user`).
+# 4. T3 as a user service that survives resumes. Boat leaves linger on; InstaBox machines may not.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
+  sudo loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || true
+fi
 if [ "$live" = 0 ]; then
   "$t3" service install --allow-downgrade >/dev/null
   systemctl --user daemon-reload
@@ -252,10 +259,12 @@ watchdog_token="$(node -e 'try{process.stdout.write(require(process.argv[1]).t3T
 if [ -z "$watchdog_token" ]; then
   watchdog_token="$("$t3" auth session issue --token-only --ttl 3650d --label tender-watchdog --scope orchestration:read --scope access:read --scope terminal:read)"
 fi
-SECRET="$WATCHDOG_SECRET" TOKEN="$watchdog_token" SLEEP="$SLEEP_AFTER" SANDBOX="$SANDBOX_ID" CODEX="${CCS_URL:-}" node -e '
+SECRET="$WATCHDOG_SECRET" TOKEN="$watchdog_token" SLEEP="$SLEEP_AFTER" SANDBOX="$SANDBOX_ID" CODEX="${CCS_URL:-}" \
+  PROVIDER="${STOP_PROVIDER:-boat}" CONTROL="${CONTROL_URL:-}" MACHINE_ID="${TENDER_MACHINE_ID:-}" node -e '
   const e = process.env;
   require("fs").writeFileSync(process.argv[1], JSON.stringify({
     secret: e.SECRET, t3Token: e.TOKEN, sleepAfterSecs: Number(e.SLEEP), sandbox: e.SANDBOX,
+    provider: e.PROVIDER || "boat", controlUrl: e.CONTROL || null, machineId: e.MACHINE_ID || null,
     codexBaseUrl: e.CODEX || null
   }, null, 2), { mode: 0o600 });
 ' "$config"

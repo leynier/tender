@@ -61,6 +61,7 @@ class FakeMachine extends EventEmitter {
 const machineRow = (): MachineRow => ({
   id: "m1",
   name: "dev",
+  provider: "boat",
   sandboxId: null,
   size: "default",
   state: "running",

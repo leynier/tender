@@ -137,16 +137,26 @@ export function PairDialog({ machine, pairing, onClose }: { machine: Machine; pa
 export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (machine: Machine, pairing: Pairing) => void }) {
   const [name, setName] = useState("");
   const [size, setSize] = useState("default");
+  const [providers, setProviders] = useState<string[]>([]);
+  const [provider, setProvider] = useState("");
+  useEffect(() => {
+    void api<{ providers?: string[]; defaultProvider?: string }>("GET", "/version")
+      .then((v) => {
+        setProviders(v.providers ?? []);
+        setProvider((current) => current || v.defaultProvider || v.providers?.[0] || "");
+      })
+      .catch(() => {});
+  }, []);
   return (
     <FormDialog
       title="New machine"
-      description="A boat sandbox with T3 Code, Claude, OpenCode, Copilot and Antigravity. It takes about 40 seconds."
+      description="A cloud sandbox with T3 Code, Claude, OpenCode, Copilot and Antigravity. It takes about a minute."
       submitLabel="Create machine"
       onClose={onClose}
       submit={async () => {
         const id = toast.loading(`Creating ${name}…`);
         try {
-          const out = await api<{ machine: Machine; pairing: Pairing }>("POST", "/machines", { name, size });
+          const out = await api<{ machine: Machine; pairing: Pairing }>("POST", "/machines", { name, size, provider: provider || undefined });
           toast.success(`${name} is ready`, { id });
           onCreated(out.machine, out.pairing);
           // The pairing dialog replaces this one; closing here would close it too.
@@ -160,6 +170,17 @@ export function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCr
       <Field label="Name" htmlFor="name" hint="Lowercase letters, digits and dashes, starting with a letter.">
         <Input id="name" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} required pattern="[a-z][a-z0-9-]{0,29}" autoComplete="off" autoFocus />
       </Field>
+      {providers.length > 1 && (
+        <Field label="Cloud" htmlFor="provider">
+          <select id="provider" className={selectClass} value={provider} onChange={(e) => setProvider(e.target.value)}>
+            {providers.map((p) => (
+              <option key={p} value={p}>
+                {p === "instabox" ? "InstaBox" : p === "boat" ? "boat.dev" : p}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
       <Field label="Size" htmlFor="size">
         <select id="size" className={selectClass} value={size} onChange={(e) => setSize(e.target.value)}>
           {SIZES.map((s) => (

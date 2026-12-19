@@ -5,6 +5,9 @@ import { loadConfig, readSecret } from "./config.ts";
 import { Store } from "./store.ts";
 import { Router } from "./router.ts";
 import { Boat } from "./boat.ts";
+import { BoatProvider } from "./boatProvider.ts";
+import { Instabox } from "./instabox.ts";
+import { isProviderName, type Provider, type ProviderName } from "./provider.ts";
 import { Machines, loadAssets } from "./machines.ts";
 import { Monitor } from "./monitor.ts";
 import { registerApi } from "./api.ts";
@@ -25,10 +28,25 @@ import { EventFeed, watchMachines } from "./feed.ts";
 const config = loadConfig();
 const apiToken = readSecret(config, "api-token", true);
 const store = new Store(join(config.dataDir, "tender.sqlite"));
-const boat = new Boat(readSecret(config, "boat-api-key", true), config.boatApiUrl);
+const providers = new Map<ProviderName, Provider>();
+const boatKey = readSecret(config, "boat-api-key");
+if (boatKey) providers.set("boat", new BoatProvider(new Boat(boatKey, config.boatApiUrl)));
+const instaboxKey = readSecret(config, "instabox-api-key");
+if (instaboxKey) providers.set("instabox", new Instabox(instaboxKey, config.instaboxApiUrl, config.instaboxTemplate));
+if (providers.size === 0) throw new Error("no cloud provider configured: put boat-api-key or instabox-api-key in the secrets directory");
+const configuredDefault = config.defaultProvider || (providers.has("boat") ? "boat" : "instabox");
+const defaultProvider =
+  isProviderName(configuredDefault) && providers.has(configuredDefault)
+    ? configuredDefault
+    : providers.size === 1
+      ? [...providers.keys()][0]!
+      : undefined;
+if (!defaultProvider) {
+  throw new Error(`TENDER_DEFAULT_PROVIDER=${configuredDefault} is not configured (configured: ${[...providers.keys()].join(", ")})`);
+}
 // provision.sh and watchdog.mjs sit next to the bundled daemon; TENDER_ASSETS_DIR for development.
 const assetsDir = process.env.TENDER_ASSETS_DIR ? pathToFileURL(`${process.env.TENDER_ASSETS_DIR.replace(/\/+$/, "")}/`) : new URL("./", import.meta.url);
-const machines = new Machines(config, store, boat, loadAssets(assetsDir));
+const machines = new Machines(config, store, providers, defaultProvider, loadAssets(assetsDir));
 const monitor = new Monitor(machines);
 const proxies = new ProxyManager(config, machines);
 monitor.onDrain = proxies.onDrain;
@@ -41,7 +59,7 @@ const linkSweep = setInterval(() => {
 }, 10 * 60_000);
 const costs = new Costs(machines, config.dailyBudget);
 machines.keepAwakeGuard = (row) => costs.overBudget(row);
-// boat's meter, every 5 minutes: daily totals, budgets, and a forgotten keep-awake the same day.
+// Each provider's meter, every 5 minutes: daily totals, budgets, and a forgotten keep-awake the same day.
 const costSweep = setInterval(() => void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) })), 5 * 60_000);
 void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) }));
 const placement = new Placement(machines, monitor, hub, costs, config.maxMachines);
@@ -59,7 +77,16 @@ const router = new Router();
 router.add(
   "GET",
   "/healthz",
-  () => ({ ok: true, version: TENDER_VERSION, t3: T3_VERSION, machines: machines.list().length, antigravitySignInKept: machines.hasAntigravitySignIn(), uptimeSecs: Math.floor((Date.now() - startedAt) / 1000) }),
+  () => ({
+    ok: true,
+    version: TENDER_VERSION,
+    t3: T3_VERSION,
+    machines: machines.list().length,
+    providers: [...machines.providers.keys()],
+    defaultProvider: machines.defaultProvider,
+    antigravitySignInKept: machines.hasAntigravitySignIn(),
+    uptimeSecs: Math.floor((Date.now() - startedAt) / 1000),
+  }),
   { public: true },
 );
 // The web panel: at /panel/ here (it asks for the API token), and at / on its own port.

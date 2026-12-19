@@ -1,13 +1,24 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
-import { Boat, BoatError, BOAT_SIZES, isRunning, isStopped, type BoatSize, type Sandbox } from "./boat.ts";
 import { readSecret, type Config } from "./config.ts";
 import type { MachineRow, MachineState, Store } from "./store.ts";
 import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogClient.ts";
 import { HttpError, randomToken } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
+import {
+  MACHINE_SIZES,
+  ProviderError,
+  isMachineSize,
+  isProviderName,
+  isSandboxRunning,
+  isSandboxStopped,
+  type MachineSize,
+  type Provider,
+  type ProviderName,
+  type ProviderSandbox,
+} from "./provider.ts";
 
 export const T3_PORT = 3773;
 export const WATCHDOG_PORT = 3774;
@@ -37,6 +48,7 @@ export const assetsRevision = (assets: MachineAssets) =>
 export interface MachineView {
   id: string;
   name: string;
+  provider: ProviderName;
   state: MachineState;
   size: string;
   port: number;
@@ -86,22 +98,31 @@ export class Machines extends EventEmitter<MachineEvents> {
   private readonly revision: string;
   readonly config: Config;
   readonly store: Store;
-  readonly boat: Boat;
+  readonly providers: Map<ProviderName, Provider>;
+  readonly defaultProvider: ProviderName;
   private readonly assets: MachineAssets;
 
-  constructor(config: Config, store: Store, boat: Boat, assets: MachineAssets) {
+  constructor(config: Config, store: Store, providers: Map<ProviderName, Provider>, defaultProvider: ProviderName, assets: MachineAssets) {
     super();
     this.config = config;
     this.store = store;
-    this.boat = boat;
+    this.providers = providers;
+    this.defaultProvider = defaultProvider;
     this.assets = assets;
     this.revision = assetsRevision(assets);
+  }
+
+  providerFor(row: MachineRow): Provider {
+    const provider = this.providers.get(row.provider);
+    if (!provider) throw new HttpError(409, `provider ${row.provider} is not configured`, "provider_not_configured");
+    return provider;
   }
 
   view(row: MachineRow, watchdog?: WatchdogStatus | null): MachineView {
     return {
       id: row.id,
       name: row.name,
+      provider: row.provider,
       state: row.state,
       size: row.size,
       port: row.port,
@@ -158,15 +179,20 @@ export class Machines extends EventEmitter<MachineEvents> {
   }
 
   /** Creates a sandbox, provisions T3 and the watchdog, and exposes both. About a minute. */
-  async create(name: string, size: string = this.config.defaultSize): Promise<MachineRow> {
+  async create(name: string, size: string = this.config.defaultSize, providerName: string = this.defaultProvider): Promise<MachineRow> {
     if (!NAME_PATTERN.test(name)) throw new HttpError(400, "name: lowercase letters, digits and dashes, starting with a letter, up to 30", "bad_name");
     if (RESERVED_NAMES.has(name)) throw new HttpError(400, `${name} is taken by tender itself (its web panel)`, "bad_name");
-    if (!BOAT_SIZES.includes(size as BoatSize)) throw new HttpError(400, `size must be one of ${BOAT_SIZES.join(", ")}`, "bad_size");
+    if (!isMachineSize(size)) throw new HttpError(400, `size must be one of ${MACHINE_SIZES.join(", ")}`, "bad_size");
+    if (!isProviderName(providerName) || !this.providers.has(providerName)) {
+      throw new HttpError(400, `provider must be one of ${[...this.providers.keys()].join(", ")}`, "bad_provider");
+    }
+    const provider = this.providers.get(providerName)!;
     if (this.store.machine(name)) throw new HttpError(409, `a machine named ${name} exists`, "name_taken");
     const id = `m${randomBytes(5).toString("hex")}`;
     const row: MachineRow = {
       id,
       name,
+      provider: provider.name,
       sandboxId: null,
       size,
       state: "creating",
@@ -189,23 +215,23 @@ export class Machines extends EventEmitter<MachineEvents> {
     };
     this.store.insertMachine(row);
     this.emit("changed", row);
-    log("machine.create", { id, name, size });
+    log("machine.create", { id, name, size, provider: provider.name });
     return this.mutex.run(id, async () => {
       let sandboxId: string | null = null;
       try {
-        const sandbox = await this.boat.create({
+        const sandbox = await provider.create({
           name: `tender-${name}`,
-          size: size as BoatSize,
+          size: size as MachineSize,
           labels: { app: "tender", machine: id },
           idempotencyKey: `tender-${id}`,
         });
         sandboxId = sandbox.id;
         this.update(id, { sandboxId });
-        await this.waitRunning(sandboxId);
-        const provisioned = await this.provision(this.get(id), { mintUpstream: true, t3Version: T3_VERSION });
+        await this.waitRunning(provider, sandboxId);
+        const provisioned = await this.provision(this.get(id), provider, { mintUpstream: true, t3Version: T3_VERSION });
         const [upstreamUrl, watchdogUrl] = await Promise.all([
-          this.boat.host(sandboxId, T3_PORT, "t3"),
-          this.boat.host(sandboxId, WATCHDOG_PORT, "watchdog"),
+          provider.host(sandboxId, T3_PORT, "t3"),
+          provider.host(sandboxId, WATCHDOG_PORT, "watchdog"),
         ]);
         await this.waitT3(upstreamUrl);
         const done = this.update(id, {
@@ -222,9 +248,10 @@ export class Machines extends EventEmitter<MachineEvents> {
         log("machine.created", { id, name, sandboxId, environmentId: provisioned.environmentId });
         return done;
       } catch (error) {
+        sandboxId ??= (error as { sandboxId?: string }).sandboxId ?? null;
         log("machine.create_failed", { id, name, sandboxId, error: errorMessage(error) });
-        // A sandbox left behind bills without limit: the reaper deletes it until boat confirms.
-        if (sandboxId) this.queueReap(sandboxId, `create of ${name} failed`);
+        // A sandbox left behind bills without limit: the reaper deletes it until the provider confirms.
+        if (sandboxId) this.queueReap(provider.name, sandboxId, `create of ${name} failed`);
         this.store.deleteMachine(id);
         this.emit("removed", id);
         throw error;
@@ -232,23 +259,23 @@ export class Machines extends EventEmitter<MachineEvents> {
     });
   }
 
-  queueReap(sandboxId: string, reason: string) {
+  queueReap(provider: ProviderName, sandboxId: string, reason: string) {
     this.store.db
-      .prepare("INSERT INTO reaper (sandbox_id, reason, since) VALUES (?, ?, ?) ON CONFLICT(sandbox_id) DO NOTHING")
-      .run(sandboxId, reason, Date.now());
+      .prepare("INSERT INTO reaper (sandbox_id, provider, reason, since) VALUES (?, ?, ?, ?) ON CONFLICT(sandbox_id) DO NOTHING")
+      .run(sandboxId, provider, reason, Date.now());
   }
 
-  private async waitRunning(sandboxId: string): Promise<Sandbox> {
+  private async waitRunning(provider: Provider, sandboxId: string): Promise<ProviderSandbox> {
     const deadline = Date.now() + WAIT_RUNNING_MS;
     let delay = 1000;
     while (Date.now() < deadline) {
-      const sandbox = await this.boat.get(sandboxId);
-      if (isRunning(sandbox)) return sandbox;
-      if (sandbox.state === "error" || sandbox.state === "cancelled") throw new HttpError(502, `boat sandbox ${sandbox.state}`, "sandbox_failed");
+      const sandbox = await provider.get(sandboxId);
+      if (isSandboxRunning(sandbox)) return sandbox;
+      if (sandbox.state === "error") throw new HttpError(502, `${provider.name} sandbox ${sandbox.rawState}`, "sandbox_failed");
       await new Promise((r) => setTimeout(r, delay));
       delay = Math.min(delay * 1.5, 5000);
     }
-    throw new HttpError(504, "boat sandbox did not start in time", "sandbox_timeout");
+    throw new HttpError(504, `${provider.name} sandbox did not start in time`, "sandbox_timeout");
   }
 
   /** Waits until T3 answers its descriptor through the public URL. */
@@ -278,7 +305,7 @@ export class Machines extends EventEmitter<MachineEvents> {
   }
 
   /** Runs provision.sh on the machine. `t3Version: "-"` updates scripts only, leaving T3 running. */
-  private async provision(row: MachineRow, opts: { mintUpstream: boolean; t3Version: string }) {
+  private async provision(row: MachineRow, provider: Provider, opts: { mintUpstream: boolean; t3Version: string }) {
     if (!row.sandboxId) throw new Error("machine has no sandbox");
     const ccsToken = readSecret(this.config, "ccs-token");
     const netbirdKey = readSecret(this.config, "netbird-setup-key");
@@ -286,6 +313,9 @@ export class Machines extends EventEmitter<MachineEvents> {
       T3_VERSION: opts.t3Version,
       MACHINE_NAME: row.name,
       SANDBOX_ID: row.sandboxId,
+      STOP_PROVIDER: provider.name,
+      CONTROL_URL: provider.name === "instabox" ? `http://${this.config.publicHost}:${this.config.apiPort}` : "",
+      TENDER_MACHINE_ID: provider.name === "instabox" ? row.id : "",
       WATCHDOG_SECRET: row.watchdogSecret ?? "",
       SLEEP_AFTER: String(this.config.sleepAfterSecs),
       MINT_UPSTREAM: opts.mintUpstream ? "1" : "0",
@@ -306,7 +336,7 @@ export class Machines extends EventEmitter<MachineEvents> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const result = await this.boat.exec(row.sandboxId, script, { timeoutSecs: 600 });
+        const result = await provider.exec(row.sandboxId, script, { timeoutSecs: 600 });
         if (!result.success || result.exitCode !== 0) {
           throw new HttpError(502, `provisioning failed (exit ${result.exitCode}): ${tail(result.stderr || result.stdout)}`, "provision_failed");
         }
@@ -317,7 +347,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       } catch (error) {
         lastError = error;
         log("machine.provision_retry", { id: row.id, attempt, error: errorMessage(error) });
-        if (error instanceof BoatError && !error.retryable) break;
+        if (error instanceof ProviderError && !error.retryable) break;
       }
     }
     throw lastError;
@@ -361,24 +391,25 @@ export class Machines extends EventEmitter<MachineEvents> {
     return this.waking.has(id);
   }
 
-  private async doWake(id: string, size?: BoatSize): Promise<MachineRow> {
+  private async doWake(id: string, size?: MachineSize): Promise<MachineRow> {
     let row = this.get(id);
     if (!row.sandboxId || !row.upstreamUrl) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
-    let sandbox = await this.boat.get(row.sandboxId);
-    if (isRunning(sandbox) && !size && row.state === "running") return row;
-    if (sandbox.state === "archiving") {
-      // A stop in flight finishes first; boat refuses a resume meanwhile.
+    const provider = this.providerFor(row);
+    let sandbox = await provider.get(row.sandboxId);
+    if (isSandboxRunning(sandbox) && !size && row.state === "running") return row;
+    if (sandbox.state === "stopping") {
+      // A stop in flight finishes first; providers refuse a resume meanwhile.
       const deadline = Date.now() + 3 * 60_000;
-      while (sandbox.state === "archiving" && Date.now() < deadline) {
+      while (sandbox.state === "stopping" && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 2000));
-        sandbox = await this.boat.get(row.sandboxId);
+        sandbox = await provider.get(row.sandboxId);
       }
     }
     const sandboxId = row.sandboxId;
     row = this.update(id, { state: "waking" });
-    if (!isRunning(sandbox)) {
-      await this.boat.resume(sandboxId, size ? { size } : {});
-      await this.waitRunning(sandboxId);
+    if (!isSandboxRunning(sandbox)) {
+      await provider.resume(sandboxId, size ? { size } : {});
+      await this.waitRunning(provider, sandboxId);
     }
     await this.waitT3(row.upstreamUrl!);
     const watchdog = this.watchdog(row);
@@ -401,7 +432,7 @@ export class Machines extends EventEmitter<MachineEvents> {
   /** Re-applies provisioning on a running machine, upgrading T3 to the pinned version. */
   async reprovision(row: MachineRow): Promise<MachineRow> {
     const upgrade = row.t3Version !== T3_VERSION;
-    const provisioned = await this.provision(row, { mintUpstream: false, t3Version: T3_VERSION });
+    const provisioned = await this.provision(row, this.providerFor(row), { mintUpstream: false, t3Version: T3_VERSION });
     if (upgrade) await this.waitT3(row.upstreamUrl!);
     log("machine.reprovisioned", { id: row.id, t3: provisioned.t3Version, upgrade });
     return this.update(row.id, { t3Version: provisioned.t3Version, provisionRevision: this.revision, environmentId: provisioned.environmentId });
@@ -413,7 +444,7 @@ export class Machines extends EventEmitter<MachineEvents> {
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
       if (opts.force) {
-        await this.boat.stop(row.sandboxId);
+        await this.providerFor(row).sleep(row.sandboxId);
         this.update(row.id, { state: "sleeping", lastSleepAt: Date.now(), captureConfirmed: 0 });
         return { status: null, forced: true };
       }
@@ -432,6 +463,21 @@ export class Machines extends EventEmitter<MachineEvents> {
     });
   }
 
+  /**
+   * A machine's watchdog asked tender to put it to sleep (instabox machines have no provider
+   * credential of their own). The drain's capture ack stays: the proxy needs it while it sleeps.
+   */
+  async watchdogStop(idOrName: string): Promise<{ ok: true; state: MachineState }> {
+    const row = this.get(idOrName);
+    return this.mutex.run(row.id, async () => {
+      if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
+      await this.providerFor(row).sleep(row.sandboxId);
+      if (this.get(row.id).state !== "sleeping") this.update(row.id, { state: "sleeping", lastSleepAt: Date.now() });
+      log("machine.slept", { id: row.id, name: row.name, reason: "watchdog" });
+      return { ok: true as const, state: this.get(row.id).state };
+    });
+  }
+
   /** Refuses a new keep-awake hold with the reason (a budget), or null to allow it. */
   keepAwakeGuard: (row: MachineRow) => string | null = () => null;
 
@@ -445,43 +491,44 @@ export class Machines extends EventEmitter<MachineEvents> {
     return watchdog.keepAwake(minutes);
   }
 
-  /** Moves a machine to another size: boat resumes a stopped sandbox onto any size. */
+  /** Moves a machine to another size: it stops, then wakes on the new size. */
   async resize(idOrName: string, size: string): Promise<MachineRow> {
-    if (!BOAT_SIZES.includes(size as BoatSize)) throw new HttpError(400, `size must be one of ${BOAT_SIZES.join(", ")}`, "bad_size");
+    if (!isMachineSize(size)) throw new HttpError(400, `size must be one of ${MACHINE_SIZES.join(", ")}`, "bad_size");
     const row = this.get(idOrName);
     if (row.size === size) return row;
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
-      const sandbox = await this.boat.get(row.sandboxId);
-      if (isRunning(sandbox)) {
+      const provider = this.providerFor(row);
+      const sandbox = await provider.get(row.sandboxId);
+      if (isSandboxRunning(sandbox)) {
         const watchdog = this.watchdog(row);
         const status = watchdog ? await watchdog.status(true).catch(() => null) : null;
         if (status && (status.workingThreads > 0 || status.workingSubagents > 0)) {
           throw new HttpError(409, "an agent is working; resize when it is idle", "busy");
         }
-        await this.boat.stop(row.sandboxId);
+        await provider.stop(row.sandboxId);
       }
-      return this.doWake(row.id, size as BoatSize);
+      return this.doWake(row.id, size);
     });
   }
 
-  /** Deletes the machine now; the reaper removes the sandbox until boat confirms it is gone. */
+  /** Deletes the machine now; the reaper removes the sandbox until the provider confirms it is gone. */
   async remove(idOrName: string): Promise<void> {
     const row = this.get(idOrName);
     await this.mutex.run(row.id, async () => {
-      if (row.sandboxId) this.queueReap(row.sandboxId, `machine ${row.name} deleted`);
+      if (row.sandboxId) this.queueReap(row.provider, row.sandboxId, `machine ${row.name} deleted`);
       this.store.deleteMachine(row.id);
       this.emit("removed", row.id);
-      log("machine.deleted", { id: row.id, name: row.name, sandboxId: row.sandboxId });
+      log("machine.deleted", { id: row.id, name: row.name, provider: row.provider, sandboxId: row.sandboxId });
     });
   }
 
-  /** Marks a machine asleep once boat reports its sandbox stopped. */
-  markStopped(row: MachineRow, sandbox: Sandbox) {
+  /** Marks a machine asleep once the provider reports its sandbox stopped or paused. */
+  markStopped(row: MachineRow, sandbox: ProviderSandbox) {
     if (row.state === "sleeping" || row.state === "creating" || row.state === "waking" || this.waking.has(row.id)) return;
-    if (!isStopped(sandbox)) return;
+    if (!isSandboxStopped(sandbox)) return;
     const stoppedAt = sandbox.stoppedAt ? Date.parse(sandbox.stoppedAt) : Date.now();
-    this.update(row.id, { state: "sleeping", lastSleepAt: stoppedAt });
+    this.update(row.id, { state: "sleeping", lastSleepAt: Number.isFinite(stoppedAt) ? stoppedAt : Date.now() });
     log("machine.slept", { id: row.id, name: row.name });
   }
 
@@ -503,17 +550,21 @@ export class Machines extends EventEmitter<MachineEvents> {
    */
   async antigravitySignIn(idOrName: string, code?: string): Promise<Record<string, unknown>> {
     let row = this.get(idOrName);
+    const provider = this.providerFor(row);
+    if (!provider.antigravityStatus || !provider.antigravityStart || !provider.antigravityComplete) {
+      throw new HttpError(409, `antigravity sign-in is automated only on boat machines; ${provider.name} machines get the kept sign-in from provisioning`, "not_supported");
+    }
     if (row.state !== "running") row = await this.wake(row.id, "antigravity sign-in");
     if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
     if (code) {
-      const done = await this.boat.antigravityComplete(row.sandboxId, code.trim());
+      const done = await provider.antigravityComplete(row.sandboxId, code.trim());
       return done.signedIn === true ? { ...done, sharedWithNewMachines: await this.keepAntigravitySignIn(row) } : done;
     }
-    const status = await this.boat.antigravityStatus(row.sandboxId);
+    const status = await provider.antigravityStatus(row.sandboxId);
     if (status.signedIn) return { signedIn: true, sharedWithNewMachines: await this.keepAntigravitySignIn(row) };
     // The sign-in takes a person: keep the machine up for it (boat drops it after 10 minutes).
     await this.watchdog(row)?.keepAwake(15).catch(() => {});
-    return this.boat.antigravityStart(row.sandboxId);
+    return provider.antigravityStart(row.sandboxId);
   }
 
   /**
@@ -522,7 +573,7 @@ export class Machines extends EventEmitter<MachineEvents> {
    */
   private async keepAntigravitySignIn(row: MachineRow): Promise<boolean> {
     try {
-      const result = await this.boat.exec(row.sandboxId!, `cat ${ANTIGRAVITY_TOKEN_FILE}`, { timeoutSecs: 30 });
+      const result = await this.providerFor(row).exec(row.sandboxId!, `cat ${ANTIGRAVITY_TOKEN_FILE}`, { timeoutSecs: 30 });
       const parsed = JSON.parse(result.stdout);
       if (result.exitCode !== 0 || typeof parsed?.token?.refresh_token !== "string") throw new Error("no refresh token in the credential file");
       this.store.set(ANTIGRAVITY_KEY, result.stdout.trim());

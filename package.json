@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Sleep-aware T3 Code machines on boat.dev, run as a headless service",
+  "description": "Sleep-aware T3 Code machines on boat.dev and InstaBox, run as a headless service",
   "license": "MIT",
   "engines": {
     "node": ">=24"

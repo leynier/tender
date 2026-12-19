@@ -7,7 +7,7 @@ import type { Hub } from "./hub.ts";
 import type { Costs } from "./costs.ts";
 import type { Placement } from "./placement.ts";
 import type { Events } from "./events.ts";
-import { HttpError, readJson } from "../shared/http.ts";
+import { HttpError, readJson, safeEqual } from "../shared/http.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
 
@@ -28,7 +28,13 @@ export interface ApiDeps {
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
 export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub, costs, panelUrls, placement, events }: ApiDeps) {
-  router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION, ...panelUrls }));
+  router.add("GET", "/version", () => ({
+    version: TENDER_VERSION,
+    t3: T3_VERSION,
+    providers: [...machines.providers.keys()],
+    defaultProvider: machines.defaultProvider,
+    ...panelUrls,
+  }));
 
   router.add("GET", "/machines", () => ({
     machines: machines.list().map((row) => machines.view(row, monitor.status(row.id))),
@@ -40,9 +46,9 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   });
 
   router.add("POST", "/machines", async ({ req }) => {
-    const body = await readJson<{ name?: string; size?: string }>(req);
+    const body = await readJson<{ name?: string; size?: string; provider?: string }>(req);
     if (!body.name) throw new HttpError(400, "name is required", "bad_name");
-    const row = await machines.create(body.name, body.size);
+    const row = await machines.create(body.name, body.size, body.provider);
     return { machine: machines.view(row), pairing: pairing(row.id) };
   });
 
@@ -80,9 +86,26 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   router.add("GET", "/events", ({ req, res }) => events.serve(req, res));
 
   router.add("POST", "/acquire", async ({ req }) => {
-    const body = await readJson<{ project?: string; size?: string; reason?: string }>(req);
+    const body = await readJson<{ project?: string; size?: string; reason?: string; provider?: string }>(req);
     return placement.acquire(body);
   });
+
+  // A machine's watchdog asks tender to sleep it, authenticated with the machine's watchdog secret.
+  // InstaBox machines have no provider credential of their own, so this is how their watchdog sleeps.
+  router.add(
+    "POST",
+    "/internal/machines/:id/sleep",
+    async ({ req, params }) => {
+      const row = machines.get(params.id!);
+      const auth = req.headers.authorization ?? "";
+      const secret = row.watchdogSecret ?? "";
+      if (!secret || !auth.startsWith("Bearer ") || !safeEqual(auth.slice(7), secret)) {
+        throw new HttpError(401, "unauthorized", "unauthorized");
+      }
+      return machines.watchdogStop(row.id);
+    },
+    { public: true },
+  );
 
   router.add("GET", "/costs", async ({ url }) => (url.searchParams.has("fresh") ? costs.refresh() : costs.get()));
 

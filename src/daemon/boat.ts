@@ -1,7 +1,7 @@
-import { HttpError } from "../shared/http.ts";
+import { MACHINE_SIZES, ProviderError, type CommandResult, type MachineSize, type Usage } from "./provider.ts";
 
-export type BoatSize = "small" | "default" | "large" | "xlarge";
-export const BOAT_SIZES: readonly BoatSize[] = ["small", "default", "large", "xlarge"];
+export type BoatSize = MachineSize;
+export const BOAT_SIZES: readonly BoatSize[] = MACHINE_SIZES;
 /** The longest lifetime a free-trial sandbox may have. */
 export const TRIAL_TTL_SECS = 2 * 60 * 60;
 
@@ -21,12 +21,6 @@ export interface Sandbox {
   cost?: { since: string; seconds: number; dollars: number };
 }
 
-export interface Usage {
-  seconds: number;
-  dollars: number;
-  running: boolean;
-}
-
 export interface BoatLimits {
   accessTier?: string;
   sandboxPlanKey?: string | null;
@@ -35,14 +29,6 @@ export interface BoatLimits {
   planIncluded?: { vmHours: number; vmHoursRemaining: number; periodEnd: string } | null;
   trialComputeCapSeconds?: number | null;
   trialComputeUsedSeconds?: number | null;
-}
-
-export interface CommandResult {
-  success: boolean;
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
 }
 
 /** Sandbox states boat answers while it runs (or is about to). */
@@ -54,14 +40,9 @@ export const isRunning = (s: Sandbox) => RUNNING.has(s.state);
 export const isStopped = (s: Sandbox) => STOPPED.has(s.state);
 export const isStarting = (s: Sandbox) => STARTING.has(s.state);
 
-export class BoatError extends HttpError {
-  readonly retryable: boolean;
-  /** boat's own status, before mapping 5xx to 502 for API callers. */
-  readonly boatStatus: number;
+export class BoatError extends ProviderError {
   constructor(status: number, message: string, code: string, retryable: boolean) {
-    super(status >= 500 ? 502 : status, message, code);
-    this.retryable = retryable;
-    this.boatStatus = status;
+    super(status, message, code, retryable, status);
   }
 }
 
@@ -208,7 +189,7 @@ export class Boat {
         headers: { "x-ascii-confirm-delete": id },
       });
     } catch (error) {
-      if (error instanceof BoatError && error.boatStatus === 404) return;
+      if (error instanceof BoatError && error.providerStatus === 404) return;
       throw error;
     }
   }

@@ -14,12 +14,13 @@
 
 </div>
 
-tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev](https://boat.dev) and puts each one to sleep the moment nobody needs it. You pair your T3 Code app (desktop, mobile or app.t3.codes) with a machine once, and from then on it behaves like an always-on computer: your chats stay readable while it sleeps, and the next message you send wakes it in about 1.5 seconds. It is one headless Docker container on a computer you already keep on, with a CLI, a web panel, a JSON API and an MCP server. It is a TypeScript take on [t3boat](https://github.com/paukraft/t3boat) by Pau Kraft, without a desktop app.
+tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev](https://boat.dev) and [InstaBox](https://instabox.sh) and puts each one to sleep the moment nobody needs it. You pair your T3 Code app (desktop, mobile or app.t3.codes) with a machine once, and from then on it behaves like an always-on computer: your chats stay readable while it sleeps, and the next message you send wakes it in about 1.5 seconds. It is one headless Docker container on a computer you already keep on, with a CLI, a web panel, a JSON API and an MCP server. It is a TypeScript take on [t3boat](https://github.com/paukraft/t3boat) by Pau Kraft, without a desktop app.
 
 ![The tender web panel: spend today and this month, plan hours left, one machine asleep and one awake, each with Pair, Wake or Sleep, and Keep awake](docs/panel.png)
 
 ## Why
 
+- **Two clouds, same workflow.** Run machines on boat.dev, InstaBox, or both at once; pick the provider per machine with `--provider` or with `TENDER_DEFAULT_PROVIDER`. InstaBox machines pause keeping their memory, so a resume is warm, and fall back to InstaBox's own idle pause if tender is unreachable.
 - **Pay only while machines work.** A machine sleeps after 3 minutes with no agent running and nobody using it. A working agent keeps it awake, so long jobs finish; an idle one stops costing money.
 - **Use them from any app.** Every T3 Code client pairs with a stable address that keeps answering across sleeps. Open a chat on your phone, read it without waking anything, and type to pick up where the agent left off.
 - **See what it costs.** Spend comes from boat's own meter: per machine, per day, per month and per wake, with daily budgets when you want a ceiling.
@@ -32,18 +33,18 @@ tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev
 - **Bring your own providers.** Claude Code, Codex and OpenCode reach a [ccs-remote](https://github.com/kaitranntt/ccs) account pool over NetBird, so no account credential lives on a machine. Copilot uses a GitHub token. Antigravity signs in once with your Google account and every new machine gets the same sign-in.
 - **HTTPS for every machine.** With a domain set, each machine answers at `https://<name>.<domain>` with a wildcard certificate that renews daily, so app.t3.codes can pair with it.
 - **Web panel.** Every CLI action from a desktop or a phone, pairing QR codes, and a wake log with the cost of each wake. Dark, built with Vite, React, Tailwind CSS and shadcn/ui.
-- **Costs and budgets.** Spend per machine today and this month, the total including deleted machines, the plan hours left, and the cost of each wake. Daily budgets per machine and in total drop keep-awake holds once spent; a working agent is never stopped.
+- **Costs and budgets.** Spend per machine today and this month from each provider's meter, the total including deleted machines, the plan hours or InstaBox credits left, and the cost of each wake. Daily budgets per machine and in total drop keep-awake holds once spent; a working agent is never stopped.
 - **Agents place their own work.** `acquire_machine` hands an agent the machine to delegate to: one with a free agent slot (where the project already is, awake before asleep), woken, linked and with the project cloned, or a new one when every machine is full and `TENDER_MAX_MACHINES` allows. Slots per size: small 1, default 2, large 4, xlarge 8.
 - **CLI, JSON API and MCP server.** Agents can create, wake, pair and budget machines themselves.
 - **Stays current with T3 Code.** A daily GitHub Action keeps one pull request open that moves the pinned T3 Code to the newest nightly and lists any new RPCs nobody has classified yet.
 
 ## Quick start
 
-You need a Linux host with Docker and systemd that is always on, on a private network (NetBird, Tailscale or LAN) your T3 Code clients reach, and a boat API key with the "Create and use sandboxes" preset. A boat free trial works within its limits: two sandboxes and 2-hour lifetimes, which tender extends while a machine runs.
+You need a Linux host with Docker and systemd that is always on, on a private network (NetBird, Tailscale or LAN) your T3 Code clients reach, and a boat API key with the "Create and use sandboxes" preset and/or an InstaBox API key with machine read, write and delete scopes. A boat free trial works within its limits: two sandboxes and 2-hour lifetimes, which tender extends while a machine runs. On InstaBox the free plan allows one 4 vCPU / 8 GiB machine and only the `agent-browser` template, which is tender's default; paid plans add smaller and larger sizes.
 
 1. Clone with the pinned T3 Code sources: `git clone --recurse-submodules https://github.com/leynier/tender && cd tender`.
 2. `cp .env.example .env` and fill it in. Ports bind only to `TENDER_BIND_IP` (and loopback for the hub's links).
-3. Put `boat-api-key` in `TENDER_SECRETS_HOST_DIR` (mode 0600), then `make secrets` to create the API token. The optional secrets are listed under [Configuration](#configuration).
+3. Put `boat-api-key` and/or `instabox-api-key` in `TENDER_SECRETS_HOST_DIR` (mode 0600), then `make secrets` to create the API token. The optional secrets are listed under [Configuration](#configuration).
 4. `make build`, `make install-unit` and `sudo systemctl start tender`. `make check` probes `/healthz`.
 5. Create your first machine and paste the link it prints in T3 Code under **Settings → Connections → Add environment**:
 
@@ -55,7 +56,7 @@ docker compose exec tender tender new dev
 
 ```sh
 tender ls --costs                  # machines, state, today's and this month's spend
-tender new <name> [--size default] # create a machine and print its pairing link
+tender new <name> [--size default] [--provider boat|instabox] # create a machine and print its pairing link
 tender pair <machine>              # one-time pairing link (15 minutes)
 tender wake <machine>
 tender sleep <machine> [--force]   # refused while an agent works, unless --force
@@ -94,7 +95,8 @@ flowchart LR
 ## Configuration
 
 - [`.env.example`](.env.example) documents every setting: bind address and ports, ccs-remote and NetBird, the hub and `TENDER_LINK_PEERS`, `TENDER_SLEEP_AFTER_SECS`, `TENDER_DAILY_BUDGET`, the panel port and HTTPS.
-- Secrets live in `TENDER_SECRETS_HOST_DIR`, one file each, mode 0600: `boat-api-key`, `api-token` (from `make secrets`), and optionally `netbird-setup-key`, `ccs-token`, `hub-token`, `peer-<name>-token`, `copilot-token` (a GitHub token with Copilot access) and `machine-env` (extra `KEY=VALUE` lines for T3 on every machine). `.env.example` lists the scopes for the T3 tokens.
+- Secrets live in `TENDER_SECRETS_HOST_DIR`, one file each, mode 0600: `api-token` (from `make secrets`), at least one of `boat-api-key` or `instabox-api-key`, and optionally `netbird-setup-key`, `ccs-token`, `hub-token`, `peer-<name>-token`, `copilot-token` (a GitHub token with Copilot access) and `machine-env` (extra `KEY=VALUE` lines for T3 on every machine). `.env.example` lists the scopes for the T3 tokens.
+- Providers: `TENDER_DEFAULT_PROVIDER` names the provider `new` and `acquire` use when none is passed (`boat` or `instabox`). `TENDER_INSTABOX_TEMPLATE` defaults to `agent-browser`; do not point it at InstaBox's `t3` template, whose T3 server uses port 3774 that tender's watchdog needs.
 - HTTPS: set `TENDER_HTTPS_DOMAIN`, point a wildcard DNS record at `TENDER_BIND_IP`, run `make cert` (Cloudflare DNS-01) and `make install-cert-timer` to renew daily. Chrome asks once to let the site reach your local network: allow it.
 - `make help` lists the host commands: `status`, `check`, `build`, `deploy`, `repair`, `logs` and more.
 

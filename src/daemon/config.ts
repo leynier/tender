@@ -30,6 +30,11 @@ export interface Config {
   dataDir: string;
   secretsDir: string;
   boatApiUrl: string;
+  instaboxApiUrl: string;
+  /** InstaBox template new machines start from; agent-browser has the tools and no T3 on port 3774. */
+  instaboxTemplate: string;
+  /** Provider new machines and placement use when none is named; empty picks the first configured. */
+  defaultProvider: string;
   /** `<name>.<httpsDomain>` serves each machine over HTTPS; empty turns HTTPS off. */
   httpsDomain: string;
   httpsPort: number;
@@ -101,6 +106,9 @@ export function loadConfig(): Config {
     dataDir: process.env.TENDER_DATA_DIR || "/var/lib/tender",
     secretsDir: process.env.TENDER_SECRETS_DIR || "/run/secrets/tender",
     boatApiUrl: (process.env.TENDER_BOAT_API_URL || "https://boat.dev/api/v1").replace(/\/+$/, ""),
+    instaboxApiUrl: (process.env.TENDER_INSTABOX_API_URL || "https://api.instabox.sh").replace(/\/+$/, ""),
+    instaboxTemplate: process.env.TENDER_INSTABOX_TEMPLATE || "agent-browser",
+    defaultProvider: (process.env.TENDER_DEFAULT_PROVIDER || "").trim().toLowerCase(),
     httpsDomain: (process.env.TENDER_HTTPS_DOMAIN ?? "").replace(/^\*?\./, "").toLowerCase(),
     httpsPort: int("TENDER_HTTPS_LISTEN_PORT", 8443),
     httpsPublicPort: int("TENDER_HTTPS_PORT", 443),

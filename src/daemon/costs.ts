@@ -1,10 +1,11 @@
-// What machines cost, from boat's own meter: per machine today and this month, the total for every
-// tender sandbox (deleted ones included), the plan's remaining hours, and daily budgets. Past a
-// budget tender drops keep-awake holds so idle machines can sleep; it never stops a running agent.
+// What machines cost, from each provider's own meter: per machine today and this month, the total
+// for every tender sandbox (deleted ones included), the account plan and credits, and daily
+// budgets. Past a budget tender drops keep-awake holds so idle machines can sleep; it never stops a
+// running agent.
 
-import type { BoatLimits } from "./boat.ts";
 import type { Machines } from "./machines.ts";
 import type { MachineRow } from "./store.ts";
+import type { AccountSummary, ProviderName } from "./provider.ts";
 import { HttpError } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 
@@ -30,18 +31,9 @@ export interface CostReport {
   /** Every tender sandbox, deleted machines included. */
   total: { today: Spend; month: Spend };
   budget: { daily: number | null; overBudget: boolean };
-  account: {
-    tier: string | null;
-    plan: string | null;
-    planDollars: number | null;
-    walletDollars: number | null;
-    /** Machine hours the plan includes this period, and what is left. */
-    includedHours: number | null;
-    includedHoursRemaining: number | null;
-    periodEnd: string | null;
-    /** Only before the first payment: the trial's compute allowance. */
-    trialHoursRemaining: number | null;
-  };
+  /** The boat account when configured (for compatibility), else the first configured provider's. */
+  account: AccountSummary;
+  accounts: AccountSummary[];
 }
 
 export interface WakeCost {
@@ -105,34 +97,57 @@ export class Costs {
   }
 
   private async read(): Promise<CostReport> {
-    const boat = this.machines.boat;
     const now = new Date();
     const today = dayStart(now);
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const rows = this.machines.list();
-    const [sandboxes, totalToday, totalMonth, limits] = await Promise.all([
-      boat.list("cost"),
-      boat.usageByLabel("app", "tender", today),
-      boat.usageByLabel("app", "tender"),
-      boat.limits().catch((): BoatLimits => ({})),
-    ]);
-    const monthBySandbox = new Map(sandboxes.map((s) => [s.id, s.cost]));
-    const machines: MachineCost[] = [];
-    for (const row of rows) {
-      let todaySpend = ZERO;
-      if (row.sandboxId) {
+    const total = { today: { ...ZERO }, month: { ...ZERO } };
+    const accounts: AccountSummary[] = [];
+    const todayByMachine = new Map<string, Spend>();
+    const monthByMachine = new Map<string, Spend>();
+    for (const [name, provider] of this.machines.providers) {
+      const providerRows = rows.filter((r) => r.provider === name);
+      try {
+        const [todayTotal, monthTotal, account] = await Promise.all([
+          provider.usageByLabel("app", "tender", today),
+          provider.usageByLabel("app", "tender", monthStart),
+          provider.account().catch((error): AccountSummary => {
+            log("costs.account_failed", { provider: name, error: errorMessage(error) });
+            return emptyAccount(name);
+          }),
+        ]);
+        total.today.seconds += todayTotal.seconds;
+        total.today.dollars += todayTotal.dollars;
+        total.month.seconds += monthTotal.seconds;
+        total.month.dollars += monthTotal.dollars;
+        accounts.push({ ...account, provider: name });
+      } catch (error) {
+        log("costs.provider_failed", { provider: name, error: errorMessage(error) });
+        accounts.push(emptyAccount(name));
+      }
+      for (const row of providerRows) {
+        if (!row.sandboxId) continue;
         try {
-          const u = await boat.usage(row.sandboxId, today);
-          todaySpend = { seconds: u.seconds, dollars: u.dollars };
+          const [uToday, uMonth] = await Promise.all([
+            provider.usage(row.sandboxId, today),
+            provider.usage(row.sandboxId, monthStart),
+          ]);
+          todayByMachine.set(row.id, { seconds: uToday.seconds, dollars: uToday.dollars });
+          monthByMachine.set(row.id, { seconds: uMonth.seconds, dollars: uMonth.dollars });
         } catch (error) {
-          log("costs.usage_failed", { id: row.id, error: errorMessage(error) });
+          log("costs.usage_failed", { id: row.id, provider: name, error: errorMessage(error) });
         }
       }
-      const month = row.sandboxId ? monthBySandbox.get(row.sandboxId) : undefined;
+    }
+    const machines: MachineCost[] = [];
+    for (const row of rows) {
+      const todaySpend = todayByMachine.get(row.id) ?? ZERO;
+      const monthSpend = monthByMachine.get(row.id) ?? todaySpend;
       this.store(row, utcDay(now), todaySpend);
       machines.push({
         name: row.name,
         today: todaySpend,
-        month: month ? { seconds: month.seconds, dollars: month.dollars } : todaySpend,
+        month: monthSpend,
         dailyBudget: row.dailyBudget,
         overBudget: row.dailyBudget !== null && todaySpend.dollars > row.dailyBudget,
       });
@@ -142,9 +157,10 @@ export class Costs {
       day: utcDay(now),
       month: utcDay(now).slice(0, 7),
       machines,
-      total: { today: totalToday, month: totalMonth },
-      budget: { daily: this.dailyBudget, overBudget: this.dailyBudget !== null && totalToday.dollars > this.dailyBudget },
-      account: accountOf(limits),
+      total,
+      budget: { daily: this.dailyBudget, overBudget: this.dailyBudget !== null && total.today.dollars > this.dailyBudget },
+      account: accounts.find((a) => a.provider === "boat") ?? accounts[0] ?? emptyAccount(),
+      accounts,
     };
     this.report = report;
     for (const fn of this.listeners) fn(report);
@@ -226,12 +242,13 @@ export class Costs {
       const since = new Date(w.at);
       const newer = i > 0 ? new Date(wakes[i - 1]!.at) : null;
       let spend: Spend | null = null;
-      if (row.sandboxId) {
-        const key = `${row.sandboxId}:${w.at}`;
+      const provider = this.machines.providers.get(row.provider);
+      if (row.sandboxId && provider) {
+        const key = `${row.provider}:${row.sandboxId}:${w.at}`;
         spend = this.wakeCache.get(key) ?? null;
         if (!spend) {
           try {
-            const u = await this.machines.boat.usage(row.sandboxId, since, newer ?? undefined);
+            const u = await provider.usage(row.sandboxId, since, newer ?? undefined);
             spend = { seconds: u.seconds, dollars: u.dollars };
             // Only a window with a later wake is closed; the latest grows until the next one.
             if (newer) this.wakeCache.set(key, spend);
@@ -255,19 +272,16 @@ export class Costs {
   }
 }
 
-function accountOf(limits: BoatLimits): CostReport["account"] {
-  const trialLeft =
-    typeof limits.trialComputeCapSeconds === "number" && typeof limits.trialComputeUsedSeconds === "number"
-      ? Math.max(0, limits.trialComputeCapSeconds - limits.trialComputeUsedSeconds) / 3600
-      : null;
+function emptyAccount(provider?: ProviderName): AccountSummary {
   return {
-    tier: limits.accessTier ?? null,
-    plan: limits.sandboxPlanKey ?? null,
-    planDollars: limits.sandboxPlanDollars ?? null,
-    walletDollars: limits.wallet?.balanceDollars ?? null,
-    includedHours: limits.planIncluded?.vmHours ?? null,
-    includedHoursRemaining: limits.planIncluded?.vmHoursRemaining ?? null,
-    periodEnd: limits.planIncluded?.periodEnd ?? null,
-    trialHoursRemaining: trialLeft === null ? null : Math.round(trialLeft * 100) / 100,
+    ...(provider ? { provider } : {}),
+    tier: null,
+    plan: null,
+    planDollars: null,
+    walletDollars: null,
+    includedHours: null,
+    includedHoursRemaining: null,
+    periodEnd: null,
+    trialHoursRemaining: null,
   };
 }
