@@ -329,6 +329,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       MACHINE_ENV: this.machineEnv(),
       ENABLE_COPILOT: readSecret(this.config, "copilot-token") ? "1" : "0",
       ANTIGRAVITY_TOKEN_B64: Buffer.from(this.store.get(ANTIGRAVITY_KEY) ?? "").toString("base64"),
+      OPENCODE_AUTH_B64: Buffer.from(readSecret(this.config, "opencode-auth") ?? "").toString("base64"),
       WATCHDOG_B64: Buffer.from(this.assets.watchdogBundle).toString("base64"),
       MACHINE_CONFIG_B64: "",
       MACHINE_CONFIG_HASH: "",
@@ -584,7 +585,24 @@ export class Machines extends EventEmitter<MachineEvents> {
    */
   private async keepAntigravitySignIn(row: MachineRow): Promise<boolean> {
     try {
-      const result = await this.providerFor(row).exec(row.sandboxId!, `cat ${ANTIGRAVITY_TOKEN_FILE}`, { timeoutSecs: 30 });
+      const result = await this.providerFor(row).exec(
+        row.sandboxId!,
+        `python3 - <<'PY'
+import json, os
+files = [os.path.expanduser(p) for p in (${JSON.stringify(ANTIGRAVITY_PROFILE_TOKEN)}, ${JSON.stringify(ANTIGRAVITY_TOKEN_FILE)})]
+def expiry(path):
+    try:
+        return json.load(open(path)).get("token", {}).get("expiry") or ""
+    except Exception:
+        return ""
+present = [p for p in files if os.path.isfile(p) and os.path.getsize(p)]
+present.sort(key=expiry)
+if not present:
+    raise SystemExit(1)
+print(open(present[-1], encoding="utf-8").read().strip())
+PY`,
+        { timeoutSecs: 30 },
+      );
       const parsed = JSON.parse(result.stdout);
       if (result.exitCode !== 0 || typeof parsed?.token?.refresh_token !== "string") throw new Error("no refresh token in the credential file");
       this.store.set(ANTIGRAVITY_KEY, result.stdout.trim());
@@ -620,6 +638,9 @@ export class Machines extends EventEmitter<MachineEvents> {
 
 /** Where the Antigravity CLI keeps its Google sign-in on a machine without a keyring. */
 const ANTIGRAVITY_TOKEN_FILE = "~/.gemini/antigravity-cli/antigravity-oauth-token";
+/** T3 Code's Antigravity instance profile: sha256("antigravity") under userdata. */
+const ANTIGRAVITY_PROFILE_TOKEN =
+  "~/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/antigravity-oauth-token";
 const ANTIGRAVITY_KEY = "antigravity-oauth-token";
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 /**

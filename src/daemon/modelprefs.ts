@@ -51,6 +51,22 @@ export function catalogFrom(config: Json): CatalogProvider[] {
  * Maps hub picker prefs onto a machine. Favorites of disabled hub providers (a leftover Grok
  * star) are dropped. Claude on the machine follows the hub's ccs instance, not PartsBase.
  */
+/**
+ * Whether both pickers are loaded enough to copy. OpenCode lists its models only after its first
+ * probe, so a machine that runs OpenCode waits for that list; a machine without OpenCode does not
+ * hold up the other providers.
+ */
+export function catalogsReady(hubConfig: Json, machineSettings: Json, machineConfig: Json): boolean {
+  const hubProviders = catalogFrom(hubConfig);
+  const machineProviders = catalogFrom(machineConfig);
+  if (hubProviders.length === 0 || machineProviders.length === 0) return false;
+  const hubOpenCode = hubProviders.find((p) => p.enabled && p.driver === "opencode");
+  const runsOpenCode = Object.values(instancesOf(machineSettings)).some((i) => isObject(i) && i.driver === "opencode" && i.enabled !== false);
+  if (!hubOpenCode || !runsOpenCode) return true;
+  const machineOpenCode = machineProviders.find((p) => p.enabled && p.driver === "opencode");
+  return machineOpenCode !== undefined && !(hubOpenCode.models.length > 0 && machineOpenCode.models.length === 0);
+}
+
 export function mapModelPrefs(hubSettings: Json, hubConfig: Json, machineSettings: Json, machineConfig: Json): MappedModelPrefs {
   const hubProviders = catalogFrom(hubConfig);
   const machineProviders = catalogFrom(machineConfig);
@@ -78,7 +94,19 @@ export function mapModelPrefs(hubSettings: Json, hubConfig: Json, machineSetting
   for (const machine of machineProviders) {
     const source = sourceOf.get(machine.instanceId);
     if (!source) continue;
-    providerModelPreferences[machine.instanceId] = prefsOf(hubSettings)[source.instanceId] ?? { hiddenModels: [], modelOrder: [] };
+    const hubPrefs = prefsOf(hubSettings)[source.instanceId] ?? { hiddenModels: [], modelOrder: [] };
+    // OpenCode catalogs differ: the machine lists every signed-in provider, the hub picker does not.
+    // Hide whatever the hub is not showing, instead of copying hidden slugs that miss the extra models.
+    if (machine.driver === "opencode" && machine.models.length > 0 && source.models.length > 0) {
+      const hubHidden = new Set(hubPrefs.hiddenModels);
+      const visible = new Set(source.models.filter((model) => !hubHidden.has(model)));
+      providerModelPreferences[machine.instanceId] = {
+        hiddenModels: machine.models.filter((model) => !visible.has(model)),
+        modelOrder: hubPrefs.modelOrder,
+      };
+    } else {
+      providerModelPreferences[machine.instanceId] = hubPrefs;
+    }
     const hubCustom = customModelsOf(hubInstances[source.instanceId]);
     const current = machineInstances[machine.instanceId];
     if (sameJson(customModelsOf(current), hubCustom)) continue;

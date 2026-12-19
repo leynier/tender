@@ -117,11 +117,34 @@ function FormDialog(props: {
   );
 }
 
-function copyText(value: string) {
-  return navigator.clipboard.writeText(value).then(
-    () => toast.success("Copied"),
-    () => toast.error("Copy failed: select the text instead"),
-  );
+async function copyText(value: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+    } else if (!copyWithFallback(value)) {
+      throw new Error("copy failed");
+    }
+    toast.success("Copied");
+  } catch {
+    if (copyWithFallback(value)) toast.success("Copied");
+    else toast.error("Copy failed: select the text instead");
+  }
+}
+
+/** The panel is plain HTTP on the private network, where the clipboard API is missing. */
+function copyWithFallback(value: string) {
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.left = "-9999px";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+  }
 }
 
 function CopyField({ value }: { value: string }) {
@@ -431,11 +454,14 @@ export function DeleteDialog({ machine, onClose, run }: { machine: Machine; onCl
       }}
     >
       <div className="grid gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <Label htmlFor="confirm">Type {machine.name} to confirm</Label>
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor="confirm" className="inline-flex items-center gap-1.5">
+            Type <span className="font-mono">{machine.name}</span>
+          </Label>
           <Button type="button" variant="ghost" size="icon-xs" aria-label={`Copy ${machine.name}`} onClick={() => void copyText(machine.name)}>
             <Copy />
           </Button>
+          <span className="text-sm font-medium">to confirm</span>
         </div>
         <Input id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" autoCapitalize="off" />
       </div>

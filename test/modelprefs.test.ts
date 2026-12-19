@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mapModelPrefs, sameFavorites, samePrefs } from "../src/daemon/modelprefs.ts";
+import { catalogsReady, mapModelPrefs, sameFavorites, samePrefs } from "../src/daemon/modelprefs.ts";
 
 const hubSettings = {
   favorites: [
@@ -14,6 +14,7 @@ const hubSettings = {
     claude_ccs_remote: { hiddenModels: ["claude-opus-5"], modelOrder: ["claude-opus-5-5", "claude-sonnet-5-5"] },
     antigravity: { hiddenModels: ["gemini-3.8-flash"], modelOrder: [] },
     grok: { hiddenModels: ["grok-build"], modelOrder: [] },
+    opencode: { hiddenModels: ["opencode/big-pickle"], modelOrder: ["opencode-go/glm-5.4"] },
   },
   providerInstances: {
     claude_ccs_remote: {
@@ -41,6 +42,7 @@ const hubConfig = {
     { instanceId: "antigravity", driver: "antigravity", enabled: true, models: [{ slug: "gemini-4-neon" }] },
     { instanceId: "grok", driver: "grok", enabled: false, models: [{ slug: "grok-4.7-build-fast" }] },
     { instanceId: "cursor", driver: "cursor", enabled: true, models: [{ slug: "composer-2.5" }] },
+    { instanceId: "opencode", driver: "opencode", enabled: true, models: [{ slug: "opencode-go/glm-5.4" }] },
   ],
 };
 
@@ -94,8 +96,35 @@ describe("mapModelPrefs", () => {
     });
   });
 
-  it("keeps prefs of a machine provider the hub mapping does not cover", () => {
+  it("copies the hub OpenCode picker onto the machine", () => {
     const mapped = mapModelPrefs(hubSettings, hubConfig, machineSettings, machineConfig);
+    expect(mapped.providerModelPreferences.opencode).toEqual({
+      hiddenModels: ["opencode/big-pickle"],
+      modelOrder: ["opencode-go/glm-5.4"],
+    });
+  });
+
+  it("hides OpenCode models the hub picker is not showing", () => {
+    const machineWithCatalog = {
+      providers: machineConfig.providers.map((provider) =>
+        provider.instanceId === "opencode"
+          ? { ...provider, models: [{ slug: "opencode-go/glm-5.4" }, { slug: "anthropic/claude-opus-5" }, { slug: "opencode/big-pickle" }] }
+          : provider,
+      ),
+    };
+    const mapped = mapModelPrefs(hubSettings, hubConfig, machineSettings, machineWithCatalog);
+    expect(mapped.providerModelPreferences.opencode).toEqual({
+      hiddenModels: ["anthropic/claude-opus-5", "opencode/big-pickle"],
+      modelOrder: ["opencode-go/glm-5.4"],
+    });
+  });
+
+  it("keeps prefs of a machine provider the hub mapping does not cover", () => {
+    const withoutOpenCode = {
+      ...hubConfig,
+      providers: hubConfig.providers.filter((p) => p.instanceId !== "opencode"),
+    };
+    const mapped = mapModelPrefs(hubSettings, withoutOpenCode, machineSettings, machineConfig);
     expect(mapped.providerModelPreferences.opencode).toEqual({ hiddenModels: ["keep-me"], modelOrder: [] });
   });
 
@@ -137,5 +166,27 @@ describe("sameFavorites and samePrefs", () => {
     expect(sameFavorites(mapped.favorites, mapped.favorites)).toBe(true);
     expect(samePrefs(mapped.providerModelPreferences, mapped.providerModelPreferences)).toBe(true);
     expect(sameFavorites([], mapped.favorites)).toBe(false);
+  });
+});
+
+describe("catalogsReady", () => {
+  const withOpenCodeModels = {
+    providers: machineConfig.providers.map((p) => (p.driver === "opencode" ? { ...p, models: [{ slug: "opencode-go/glm-5.4" }] } : p)),
+  };
+
+  it("waits while the machine's OpenCode has not listed its models", () => {
+    expect(catalogsReady(hubConfig, machineSettings, machineConfig)).toBe(false);
+    expect(catalogsReady(hubConfig, machineSettings, withOpenCodeModels)).toBe(true);
+  });
+
+  it("does not wait for OpenCode on a machine that does not run it", () => {
+    const noOpenCode = { ...machineSettings, providerInstances: { claudeAgent: machineSettings.providerInstances.claudeAgent } };
+    const config = { providers: machineConfig.providers.filter((p) => p.driver !== "opencode") };
+    expect(catalogsReady(hubConfig, noOpenCode, config)).toBe(true);
+  });
+
+  it("waits while either picker is empty", () => {
+    expect(catalogsReady({ providers: [] }, machineSettings, withOpenCodeModels)).toBe(false);
+    expect(catalogsReady(hubConfig, machineSettings, { providers: [] })).toBe(false);
   });
 });
