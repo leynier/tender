@@ -289,8 +289,14 @@ export function App() {
             const id = toast.loading(`Creating ${name}…`);
             void api<{ machine: Machine; pairing: Pairing }>("POST", "/machines", { name, size, provider })
               .then((out) => {
-                toast.success(`${name} is ready`, { id });
-                setDialog({ kind: "pair", machine: out.machine, pairing: out.pairing });
+                // Pairing saves the machine on that device until it is removed there, so it is a choice:
+                // the machine is already linked into T3 Code, enough for agents and for reading its chats.
+                toast.success(`${name} is ready`, {
+                  id,
+                  description: "Linked into your T3 Code. Pair a device only to type in its chats from there.",
+                  action: { label: "Pair this device", onClick: () => void pair(out.machine) },
+                  duration: 20_000,
+                });
               })
               .catch((error: Error) => {
                 toast.error(`Create ${name}: ${error.message}`, { id });
