@@ -117,17 +117,18 @@ function FormDialog(props: {
   );
 }
 
+function copyText(value: string) {
+  return navigator.clipboard.writeText(value).then(
+    () => toast.success("Copied"),
+    () => toast.error("Copy failed: select the text instead"),
+  );
+}
+
 function CopyField({ value }: { value: string }) {
   return (
     <div className="flex gap-2">
       <Input readOnly value={value} className="font-mono text-xs" aria-label="Link" onFocus={(e) => e.currentTarget.select()} />
-      <Button
-        type="button"
-        variant="outline"
-        size="icon"
-        aria-label="Copy"
-        onClick={() => navigator.clipboard.writeText(value).then(() => toast.success("Copied"), () => toast.error("Copy failed: select the text instead"))}
-      >
+      <Button type="button" variant="outline" size="icon" aria-label="Copy" onClick={() => void copyText(value)}>
         <Copy />
       </Button>
     </div>
@@ -433,9 +434,15 @@ export function DeleteDialog({ machine, onClose, run }: { machine: Machine; onCl
         run(machine, "Delete", () => api("DELETE", machinePath(machine.name)), `${machine.name} was deleted`);
       }}
     >
-      <Field label={`Type ${machine.name} to confirm`} htmlFor="confirm">
+      <div className="grid gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="confirm">Type {machine.name} to confirm</Label>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label={`Copy ${machine.name}`} onClick={() => void copyText(machine.name)}>
+            <Copy />
+          </Button>
+        </div>
         <Input id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" autoCapitalize="off" />
-      </Field>
+      </div>
     </FormDialog>
   );
 }
