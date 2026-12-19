@@ -254,12 +254,27 @@ export class MachineProxy {
     res.end(body);
   }
 
+  /**
+   * The /mcp URL the machine's T3 believes it has. A provider edge can rewrite Host (InstaBox
+   * proxies to 127.0.0.1:3773), so ask its protected-resource metadata instead of guessing.
+   */
+  private async machineResource(upstream: { url: string; token: string }): Promise<string> {
+    try {
+      const res = await fetch(`${upstream.url}/.well-known/oauth-protected-resource`, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) {
+        const body = (await res.json()) as { resource?: unknown };
+        if (typeof body.resource === "string" && body.resource.endsWith("/mcp")) return body.resource;
+      }
+    } catch {}
+    return `${upstream.url}/mcp`;
+  }
+
   /** Rewrites `resource` to the machine's own /mcp in the link handshake's decision and token steps. */
   private async linkStep(req: IncomingMessage, res: ServerResponse, url: URL, path: string) {
     if (this.m.power() !== "running") await this.m.wakeForRequest("linking");
     const upstream = this.m.upstream();
     if (!upstream) return sendJson(res, 503, { error: "not_provisioned" }, CORS_HEADERS);
-    const resource = `${upstream.url}/mcp`;
+    const resource = await this.machineResource(upstream);
     const raw = (await readBody(req, 64_000)).toString("utf8");
     let body = raw;
     if (path === "/oauth/mcp/decision") {
