@@ -210,7 +210,7 @@ export function MachineCard(props: {
             <div className="flex flex-wrap items-baseline gap-x-2">
               <h2 className="text-lg font-semibold break-all">{m.name}</h2>
               <span className="text-sm text-muted-foreground">
-                {m.size}, T3 {shortVersion(m.t3Version)}
+                {m.provider}, {m.size}, T3 {shortVersion(m.t3Version)}
               </span>
             </div>
             <p className={a.tone === "awake" ? "text-sm font-medium text-amber-300" : a.tone === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>

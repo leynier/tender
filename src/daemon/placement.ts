@@ -3,7 +3,7 @@
 // before `delegate_task`, so they never have to decide on their own how to spread work.
 
 import { randomBytes } from "node:crypto";
-import type { BoatSize } from "./boat.ts";
+import type { MachineSize, ProviderName } from "./provider.ts";
 import type { Costs } from "./costs.ts";
 import type { Hub } from "./hub.ts";
 import type { MachineView, Machines } from "./machines.ts";
@@ -13,11 +13,11 @@ import { HttpError } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 
 /** Agents a machine of each size runs at once before work goes elsewhere. */
-export const AGENTS_PER_SIZE: Record<BoatSize, number> = { small: 1, default: 2, large: 4, xlarge: 8 };
-const SIZE_ORDER: BoatSize[] = ["small", "default", "large", "xlarge"];
+export const AGENTS_PER_SIZE: Record<MachineSize, number> = { small: 1, default: 2, large: 4, xlarge: 8 };
+const SIZE_ORDER: MachineSize[] = ["small", "default", "large", "xlarge"];
 
 export interface Candidate {
-  row: Pick<MachineRow, "id" | "name" | "size" | "state">;
+  row: Pick<MachineRow, "id" | "name" | "provider" | "size" | "state">;
   /** Agents working on it now (0 while it sleeps). */
   working: number;
   hasProject: boolean;
@@ -36,10 +36,19 @@ const USABLE = new Set(["running", "sleeping", "draining", "waking"]);
  * one that has the project first, then an awake one (no wake to wait for), then the least busy.
  * None: create one if below `maxMachines`, else hand back the least busy machine to queue on.
  */
-export function choose(candidates: Candidate[], opts: { size: BoatSize; maxMachines: number; wantsProject: boolean }): Choice {
+export function choose(
+  candidates: Candidate[],
+  opts: { size: MachineSize; maxMachines: number; wantsProject: boolean; provider?: ProviderName },
+): Choice {
   const minSize = SIZE_ORDER.indexOf(opts.size);
-  const fits = candidates.filter((c) => USABLE.has(c.row.state) && !c.overBudget && SIZE_ORDER.indexOf(c.row.size as BoatSize) >= minSize);
-  const room = (c: Candidate) => AGENTS_PER_SIZE[c.row.size as BoatSize] - c.working;
+  const fits = candidates.filter(
+    (c) =>
+      USABLE.has(c.row.state) &&
+      !c.overBudget &&
+      (!opts.provider || c.row.provider === opts.provider) &&
+      SIZE_ORDER.indexOf(c.row.size as MachineSize) >= minSize,
+  );
+  const room = (c: Candidate) => AGENTS_PER_SIZE[c.row.size as MachineSize] - c.working;
   const withRoom = fits.filter((c) => room(c) > 0);
   const rank = (c: Candidate) => [opts.wantsProject && c.hasProject ? 0 : 1, c.row.state === "sleeping" ? 1 : 0, -room(c), c.working] as const;
   const byRank = (a: Candidate, b: Candidate) => {
@@ -51,7 +60,7 @@ export function choose(candidates: Candidate[], opts: { size: BoatSize; maxMachi
   const best = withRoom.sort(byRank)[0];
   if (best) {
     const parts = [
-      best.working === 0 ? "no agent is working on it" : `${best.working} of ${AGENTS_PER_SIZE[best.row.size as BoatSize]} agent slots in use`,
+      best.working === 0 ? "no agent is working on it" : `${best.working} of ${AGENTS_PER_SIZE[best.row.size as MachineSize]} agent slots in use`,
       best.row.state === "sleeping" ? "asleep, woken now" : "awake",
       ...(opts.wantsProject ? [best.hasProject ? "it already has the project" : "the project is cloned onto it"] : []),
     ];
@@ -61,7 +70,9 @@ export function choose(candidates: Candidate[], opts: { size: BoatSize; maxMachi
   if (existing < opts.maxMachines) {
     return { kind: "create", reason: fits.length ? "every machine that fits is full" : `no ${opts.size} machine or larger is free` };
   }
-  const leastBusy = fits.sort((a, b) => a.working / AGENTS_PER_SIZE[a.row.size as BoatSize] - b.working / AGENTS_PER_SIZE[b.row.size as BoatSize])[0];
+  const leastBusy = fits.sort(
+    (a, b) => a.working / AGENTS_PER_SIZE[a.row.size as MachineSize] - b.working / AGENTS_PER_SIZE[b.row.size as MachineSize],
+  )[0];
   return {
     kind: "full",
     id: leastBusy?.row.id ?? null,
@@ -100,15 +111,19 @@ export class Placement {
     this.maxMachines = maxMachines;
   }
 
-  acquire(opts: { project?: string; size?: string; reason?: string }): Promise<Acquired> {
+  acquire(opts: { project?: string; size?: string; reason?: string; provider?: string }): Promise<Acquired> {
     const run = this.tail.then(() => this.place(opts));
     this.tail = run.catch(() => {});
     return run;
   }
 
-  private async place(opts: { project?: string; size?: string; reason?: string }): Promise<Acquired> {
-    const size = (opts.size ?? "default") as BoatSize;
+  private async place(opts: { project?: string; size?: string; reason?: string; provider?: string }): Promise<Acquired> {
+    const size = (opts.size ?? "default") as MachineSize;
     if (!SIZE_ORDER.includes(size)) throw new HttpError(400, `size must be one of ${SIZE_ORDER.join(", ")}`, "bad_size");
+    const provider = opts.provider?.trim().toLowerCase() || undefined;
+    if (provider && !this.machines.providers.has(provider as ProviderName)) {
+      throw new HttpError(400, `provider must be one of ${[...this.machines.providers.keys()].join(", ")}`, "bad_provider");
+    }
     const project = opts.project ? await this.hub.findProject(opts.project) : null;
     const why = opts.reason?.trim() || "an agent's work";
     const rows = this.machines.list();
@@ -126,14 +141,19 @@ export class Placement {
         overBudget: this.costs.overBudget(row) !== null,
       };
     });
-    const choice = choose(candidates, { size, maxMachines: this.maxMachines, wantsProject: project !== null });
-    log("placement.choice", { kind: choice.kind, reason: choice.reason, project: project?.name ?? null, why });
+    const choice = choose(candidates, {
+      size,
+      maxMachines: this.maxMachines,
+      wantsProject: project !== null,
+      ...(provider ? { provider: provider as ProviderName } : {}),
+    });
+    log("placement.choice", { kind: choice.kind, reason: choice.reason, project: project?.name ?? null, provider: provider ?? null, why });
 
     let row: MachineRow;
     let created = false;
     if (choice.kind === "create") {
       if (this.costs.totalOverBudget()) throw new HttpError(409, "today's spend is past the daily budget: no new machine", "over_budget");
-      row = await this.machines.create(this.freeName(), size);
+      row = await this.machines.create(this.freeName(), size, provider);
       created = true;
     } else if (choice.id) {
       row = this.machines.get(choice.id);

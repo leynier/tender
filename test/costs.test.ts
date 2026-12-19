@@ -8,6 +8,7 @@ type Json = any;
 const row = (id: string, name: string, patch: Partial<MachineRow> = {}): MachineRow => ({
   id,
   name,
+  provider: "boat",
   sandboxId: `bx_${id}`,
   size: "default",
   state: "running",
@@ -30,24 +31,41 @@ const row = (id: string, name: string, patch: Partial<MachineRow> = {}): Machine
   ...patch,
 });
 
-/** Machines with a boat whose meter the test sets, and watchdogs that record keep-awake calls. */
+/** Machines with a provider whose meter the test sets, and watchdogs that record keep-awake calls. */
 function setup(opts: { today: Record<string, number>; month: Record<string, number>; totalToday: number; keepAwake?: boolean }) {
   const store = new Store(":memory:");
   const dropped: string[] = [];
   const usageCalls: { id: string; since: string; until?: string }[] = [];
-  const boat = {
-    list: async () => Object.entries(opts.month).map(([id, dollars]) => ({ id, cost: { since: "", seconds: dollars * 100000, dollars } })),
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const provider = {
+    name: "boat" as const,
     usage: async (id: string, since: Date, until?: Date) => {
       usageCalls.push({ id, since: since.toISOString(), until: until?.toISOString() });
-      const dollars = opts.today[id] ?? 0;
+      const isMonth = monthStart !== today && since.getTime() === monthStart;
+      const dollars = (isMonth ? opts.month[id] : opts.today[id]) ?? 0;
       return { seconds: dollars * 100000, dollars, running: false };
     },
-    usageByLabel: async (_l: string, _v: string, since?: Date) =>
-      since ? { seconds: opts.totalToday * 100000, dollars: opts.totalToday } : { seconds: 0, dollars: Object.values(opts.month).reduce((a, b) => a + b, 0) },
-    limits: async () => ({ accessTier: "standard", sandboxPlanKey: "box_20", planIncluded: { vmHours: 555.56, vmHoursRemaining: 500, periodEnd: "2027-01-14T00:00:00Z" } }),
+    usageByLabel: async (_l: string, _v: string, since?: Date) => {
+      const isMonth = monthStart !== today && since?.getTime() === monthStart;
+      const total = isMonth ? Object.values(opts.month).reduce((a, b) => a + b, 0) : opts.totalToday;
+      return { seconds: total * 100000, dollars: total };
+    },
+    account: async () => ({
+      provider: "boat" as const,
+      tier: "standard",
+      plan: "box_20",
+      planDollars: null,
+      walletDollars: null,
+      includedHours: 555.56,
+      includedHoursRemaining: 500,
+      periodEnd: "2027-01-14T00:00:00Z",
+      trialHoursRemaining: null,
+    }),
   };
   const machines = {
-    boat,
+    providers: new Map([["boat", provider]]),
     store,
     list: () => store.machines(),
     get: (idOrName: string) => store.machine(idOrName)!,

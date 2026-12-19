@@ -1,6 +1,6 @@
 # Rendered by `make install-unit` from .env; do not edit the installed copy by hand.
 [Unit]
-Description=tender: sleep-aware T3 Code machines on boat.dev
+Description=tender: sleep-aware T3 Code machines on boat.dev and instabox.sh
 Requires=docker.service
 After=network-online.target docker.service @AFTER@
 Wants=network-online.target

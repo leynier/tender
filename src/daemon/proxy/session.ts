@@ -357,7 +357,7 @@ export class Session {
     if (this.connectAttempts >= MAX_CONNECT_ATTEMPTS) return this.finish("machine unreachable");
     this.phase = "settling";
     const power = this.m.power();
-    // Not ready yet, or boat moved its address: a wake sorts out both, and returns at once if neither.
+    // Not ready yet, or the provider moved its address: a wake sorts out both, and returns at once if neither.
     if (power === "running") return this.wake("a T3 Code connection");
     if (power === "unknown") return this.finish("machine unreachable");
     setTimeout(() => this.phase === "settling" && this.settle(), 1000);

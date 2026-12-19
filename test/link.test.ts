@@ -19,17 +19,25 @@ const listen = (server: Server) =>
   );
 
 /** The machine's T3: issues a link token at the MCP token step, and records what reached it. */
-function fakeMachineT3() {
+function fakeMachineT3(resource = "https://127.0.0.1:3773/mcp") {
   const seen: string[] = [];
+  const bodies: any[] = [];
   const server = createServer((req, res) => {
     seen.push(req.url ?? "");
-    req.resume();
+    let raw = "";
+    req.on("data", (chunk: Buffer) => (raw += chunk.toString()));
     req.on("end", () => {
+      let body: any = raw;
+      try {
+        body = raw ? (req.headers["content-type"]?.includes("json") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))) : {};
+      } catch {}
+      bodies.push({ path: req.url, body });
       res.writeHead(200, { "content-type": "application/json" });
+      if (req.url === "/.well-known/oauth-protected-resource") return res.end(JSON.stringify({ resource }));
       res.end(JSON.stringify(req.url === "/oauth/mcp/token" ? { access_token: "link-token", token_type: "Bearer" } : { credential: "machine-code", expiresAt: new Date().toISOString() }));
     });
   });
-  return { server, seen };
+  return { server, seen, bodies };
 }
 
 class FakeMachine extends EventEmitter {
@@ -61,6 +69,7 @@ class FakeMachine extends EventEmitter {
 const machineRow = (): MachineRow => ({
   id: "m1",
   name: "dev",
+  provider: "boat",
   sandboxId: null,
   size: "default",
   state: "running",
@@ -129,7 +138,7 @@ describe("connect from a linked T3 server", () => {
     const redeemed = await fetch(`${proxyUrl}/oauth/token`, { method: "POST", body: new URLSearchParams({ subject_token: credential, client_label: "Windows app" }) });
     expect(redeemed.status).toBe(200);
     expect(typeof (await redeemed.json()).access_token).toBe("string");
-    expect(upstream.seen).toEqual(["/oauth/mcp/token"]);
+    expect(upstream.seen).toEqual(["/.well-known/oauth-protected-resource", "/oauth/mcp/token"]);
   });
 
   it("refuses tokens it did not see issued, and browsers", async () => {
@@ -144,5 +153,16 @@ describe("connect from a linked T3 server", () => {
     const pairing = await askPairing("link-token", { scopes: [], clientLabel: "x", link: { access: "full-access" } });
     expect((await pairing.json()).credential).toBe("machine-code");
     expect(machine.wakes).toEqual(["a link pairing"]);
+  });
+
+  it("rewrites the link resource to the one the machine advertises behind its edge", async () => {
+    const decision = await fetch(`${proxyUrl}/oauth/mcp/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authorization: { resource: "http://127.0.0.1:47800/mcp" } }),
+    });
+    expect(decision.status).toBe(200);
+    const sent = upstream.bodies.find((r) => r.path === "/oauth/mcp/decision");
+    expect(sent?.body.authorization.resource).toBe("https://127.0.0.1:3773/mcp");
   });
 });

@@ -28,7 +28,13 @@ export interface ApiDeps {
 
 /** The JSON API the CLI and the MCP server use. Each route calls one service method. */
 export function registerApi(router: Router, { machines, monitor, pairing, proxies, hub, costs, panelUrls, placement, events }: ApiDeps) {
-  router.add("GET", "/version", () => ({ version: TENDER_VERSION, t3: T3_VERSION, ...panelUrls }));
+  router.add("GET", "/version", () => ({
+    version: TENDER_VERSION,
+    t3: T3_VERSION,
+    providers: [...machines.providers.keys()],
+    defaultProvider: machines.defaultProvider,
+    ...panelUrls,
+  }));
 
   router.add("GET", "/machines", () => ({
     machines: machines.list().map((row) => machines.view(row, monitor.status(row.id))),
@@ -40,9 +46,9 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   });
 
   router.add("POST", "/machines", async ({ req }) => {
-    const body = await readJson<{ name?: string; size?: string }>(req);
+    const body = await readJson<{ name?: string; size?: string; provider?: string }>(req);
     if (!body.name) throw new HttpError(400, "name is required", "bad_name");
-    const row = await machines.create(body.name, body.size);
+    const row = await machines.create(body.name, body.size, body.provider);
     return { machine: machines.view(row), pairing: pairing(row.id) };
   });
 
@@ -80,7 +86,7 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   router.add("GET", "/events", ({ req, res }) => events.serve(req, res));
 
   router.add("POST", "/acquire", async ({ req }) => {
-    const body = await readJson<{ project?: string; size?: string; reason?: string }>(req);
+    const body = await readJson<{ project?: string; size?: string; reason?: string; provider?: string }>(req);
     return placement.acquire(body);
   });
 

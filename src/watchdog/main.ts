@@ -1,4 +1,4 @@
-// tender watchdog. Runs on the boat sandbox next to the T3 server and stops the sandbox once no
+// tender watchdog. Runs on the cloud sandbox next to the T3 server and stops the sandbox once no
 // agent works and nobody used it for `sleepAfterSecs`. It lives on the machine, so machines finish
 // their work and then sleep even when tender is down.
 //
@@ -49,6 +49,8 @@ interface Config {
   t3Token: string;
   sleepAfterSecs: number;
   sandbox: string;
+  /** How this machine sleeps: `boat` runs the boat CLI; `instabox` asks tender by announcing stopping. */
+  provider?: "boat" | "instabox";
   /** ccs-remote for Codex, without /v1; null leaves Codex alone. */
   codexBaseUrl?: string | null;
 }
@@ -360,6 +362,10 @@ function stopSelf() {
   markStopping(acked ? "stopping sandbox" : "stopping sandbox without tender's ack");
   selfStopAt = stopRequestedAt;
   const started = stopRequestedAt;
+  if (config.provider === "instabox") {
+    // tender's monitor polls /status: seeing phase "stopping", it pauses this machine.
+    return;
+  }
   boat(["stop", config.sandbox], STOP_SETTLE_MS).catch((e) => {
     log("boat stop failed", (e as Error).message);
     if (phase === "stopping" && stopRequestedAt === started) stopFailedNow();
@@ -535,7 +541,10 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
-server.listen(WATCHDOG_PORT, "127.0.0.1", () => log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`));
+// instabox public ports reach the watchdog directly; boat's relay wants loopback.
+server.listen(WATCHDOG_PORT, config.provider === "instabox" ? "0.0.0.0" : "127.0.0.1", () =>
+  log(`watchdog on ${WATCHDOG_PORT}, sleep after ${config.sleepAfterSecs}s`),
+);
 async function loop() {
   await tick().catch((e) => log("tick failed", (e as Error).message));
   setTimeout(loop, TICK_MS);

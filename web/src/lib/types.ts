@@ -13,6 +13,7 @@ export interface Watchdog {
 export interface Machine {
   id: string;
   name: string;
+  provider: string;
   state: "creating" | "running" | "draining" | "sleeping" | "waking" | "error" | "deleting";
   size: string;
   t3Version: string | null;
@@ -34,20 +35,27 @@ export interface MachineCost {
   overBudget: boolean;
 }
 
+export interface CostAccount {
+  provider?: string;
+  plan: string | null;
+  planDollars?: number | null;
+  walletDollars: number | null;
+  includedHours: number | null;
+  includedHoursRemaining: number | null;
+  periodEnd: string | null;
+  trialHoursRemaining: number | null;
+  monthSpendDollars?: number | null;
+  creditRemainingDollars?: number | null;
+}
+
 export interface CostReport {
   day: string;
   month: string;
   machines: MachineCost[];
   total: { today: Spend; month: Spend };
   budget: { daily: number | null; overBudget: boolean };
-  account: {
-    plan: string | null;
-    walletDollars: number | null;
-    includedHours: number | null;
-    includedHoursRemaining: number | null;
-    periodEnd: string | null;
-    trialHoursRemaining: number | null;
-  };
+  account: CostAccount;
+  accounts?: CostAccount[];
 }
 
 export interface Pairing {

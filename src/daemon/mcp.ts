@@ -40,31 +40,37 @@ const SERVER_INFO = { name: "tender", version: TENDER_VERSION };
 /** Tools and event types change only with a new tender release. */
 const CACHE = { ttlMs: 3_600_000, cacheScope: "private" };
 const INSTRUCTIONS =
-  "tender runs T3 Code machines on boat.dev that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
+  "tender runs T3 Code machines on boat.dev or instabox.sh that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
+const providerArg = {
+  type: "string",
+  enum: ["boat", "instabox"],
+  description: "Cloud to use: boat or instabox. Omit for tender's default provider.",
+};
 
 export function registerMcp(router: Router, { machines, monitor, pairing, proxies, hub, costs, placement, feed }: ApiDeps) {
   const tools: Tool[] = [
     {
       name: "acquire_machine",
       description:
-        "Get a boat machine to run work on: call this before delegate_task instead of picking or creating machines yourself. tender picks a machine with a free agent slot (one that already has the project first, awake before asleep), wakes it, links it into your T3 Code, clones the project onto it when needed, and creates a new machine only when every one is full and the machine limit allows. Returns environmentId and projectId to pass as delegate_task's target. Call it once per piece of work you delegate, so work spreads over machines.",
+        "Get a cloud machine to run work on: call this before delegate_task instead of picking or creating machines yourself. tender picks a machine with a free agent slot (one that already has the project first, awake before asleep), wakes it, links it into your T3 Code, clones the project onto it when needed, and creates a new machine only when every one is full and the machine limit allows. Returns environmentId and projectId to pass as delegate_task's target. Call it once per piece of work you delegate, so work spreads over machines.",
       inputSchema: {
         type: "object",
         properties: {
           project: { type: "string", description: "Project on the mini PC's T3 (name, id or repository, see list_hub_projects) that the work needs" },
           size: { type: "string", enum: ["small", "default", "large", "xlarge"], description: "Smallest machine size that fits the work (default: default)" },
+          provider: providerArg,
           reason: { type: "string", description: "What the work is, shown in the machine's wake log" },
         },
       },
-      run: ({ project, size, reason }) => placement.acquire({ project, size, reason }),
+      run: ({ project, size, reason, provider }) => placement.acquire({ project, size, reason, provider }),
       waitMs: SLOW_WAIT_MS,
     },
     {
       name: "machine_costs",
       description:
-        "What machines cost on boat today and this month (UTC), per machine and in total (deleted machines included), the plan's remaining hours, and budgets. With machine, also each recent wake's cost.",
+        "What machines cost today and this month (UTC), per machine and in total (deleted machines included), each provider's plan or credits, and budgets. With machine, also each recent wake's cost.",
       inputSchema: { type: "object", properties: machineArg },
       run: async ({ machine }) => (machine ? { ...(await costs.get()), wakes: await costs.wakes(machine) } : costs.get()),
     },
@@ -76,21 +82,25 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "list_machines",
-      description: "List tender machines on boat.dev with their state (running, sleeping, ...), size and what their watchdog reports.",
+      description: "List tender machines on their cloud providers with their state (running, sleeping, ...), size, provider and what their watchdog reports.",
       inputSchema: { type: "object", properties: {} },
       run: () => machines.list().map((row) => machines.view(row, monitor.status(row.id))),
     },
     {
       name: "create_machine",
       description:
-        "Create a machine: a boat sandbox running T3 Code with Claude and Codex through ccs-remote. Answers in a few seconds with the machine still creating and a job; it is ready in about a minute, and wait_for_job with that job returns the machine and its pairing URL. Several machines can be created at once.",
+        "Create a machine: a boat.dev or instabox.sh sandbox running T3 Code with Claude and Codex through ccs-remote. Answers in a few seconds with the machine still creating and a job; it is ready in about a minute, and wait_for_job with that job returns the machine and its pairing URL. Several machines can be created at once.",
       inputSchema: {
         type: "object",
-        properties: { name: { type: "string", description: "lowercase letters, digits and dashes" }, size: { type: "string", enum: ["small", "default", "large", "xlarge"] } },
+        properties: {
+          name: { type: "string", description: "lowercase letters, digits and dashes" },
+          size: { type: "string", enum: ["small", "default", "large", "xlarge"] },
+          provider: providerArg,
+        },
         required: ["name"],
       },
-      run: async ({ name, size }) => {
-        const row = await machines.create(name, size);
+      run: async ({ name, size, provider }) => {
+        const row = await machines.create(name, size, provider);
         return { machine: machines.view(row), pairing: pairing(row.id) };
       },
       waitMs: 2000,
@@ -161,7 +171,7 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "delete_machine",
-      description: "Delete a machine and its boat sandbox. Irreversible: the disk and its chats are gone.",
+      description: "Delete a machine and its cloud sandbox. Irreversible: the disk and its chats are gone.",
       inputSchema: { type: "object", properties: machineArg, required: ["machine"] },
       run: async ({ machine }) => {
         const row = machines.get(machine);

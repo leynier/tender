@@ -62,7 +62,8 @@ secrets:
 	@test -n "$(TENDER_SECRETS_HOST_DIR)" || { echo 'set TENDER_SECRETS_HOST_DIR in .env' >&2; exit 1; }
 	@install -d -m 700 "$(TENDER_SECRETS_HOST_DIR)"
 	@test -s "$(TENDER_SECRETS_HOST_DIR)/api-token" || { umask 077; openssl rand -base64 32 | tr -d '\n=' | tr '+/' '-_' > "$(TENDER_SECRETS_HOST_DIR)/api-token"; echo 'created api-token'; }
-	@for f in boat-api-key netbird-setup-key ccs-token; do test -s "$(TENDER_SECRETS_HOST_DIR)/$$f" || echo "missing $$f"; done
+	@if [ ! -s "$(TENDER_SECRETS_HOST_DIR)/boat-api-key" ] && [ ! -s "$(TENDER_SECRETS_HOST_DIR)/instabox-api-key" ]; then echo 'missing boat-api-key or instabox-api-key'; fi
+	@for f in netbird-setup-key ccs-token; do test -s "$(TENDER_SECRETS_HOST_DIR)/$$f" || echo "missing $$f"; done
 
 logs:
 	docker compose logs --follow --tail 100 tender

@@ -7,14 +7,15 @@ import { parseArgs } from "node:util";
 
 type Json = any;
 
-const HELP = `tender: sleep-aware T3 Code machines on boat.dev
+const HELP = `tender: sleep-aware T3 Code machines on boat.dev or instabox.sh
 
 Usage: tender <command> [args]
 
-  acquire [--project P] [--size S]
+  acquire [--project P] [--size S] [--provider boat|instabox]
                                   The machine to send work to: picks one with room or creates one
   ls [--costs]                    List machines; --costs adds today's and this month's spend
-  new <name> [--size default]     Create a machine (about a minute) and print its pairing link
+  new <name> [--size default] [--provider boat|instabox]
+                                  Create a machine (about a minute) and print its pairing link
   pair <machine>                  Print a one-time pairing link (15 minutes)
   wake <machine>                  Wake a sleeping machine
   sleep <machine> [--force]       Sleep now (refused while an agent works, unless --force)
@@ -103,12 +104,21 @@ function duration(seconds: number): string {
 function costSummary(r: Json): string {
   const lines = [`All tender machines (deleted ones too): today ${money(r.total.today)}, ${r.month} ${money(r.total.month)}.`];
   if (r.budget.daily) lines.push(`Daily budget $${r.budget.daily}${r.budget.overBudget ? ": over it, keep-awake holds are dropped" : ""}.`);
-  const a = r.account;
-  if (a.trialHoursRemaining !== null) lines.push(`Free trial: ${a.trialHoursRemaining} compute hours left.`);
-  else if (a.includedHoursRemaining !== null) {
-    lines.push(`Plan ${a.plan ?? "?"}: ${a.includedHoursRemaining.toFixed(1)} of ${a.includedHours} included machine hours left until ${String(a.periodEnd).slice(0, 10)}.`);
+  for (const a of r.accounts ?? [r.account]) {
+    const prefix = a.provider ? `${a.provider}: ` : "";
+    if (a.trialHoursRemaining !== null) lines.push(`${prefix}free trial: ${a.trialHoursRemaining} compute hours left.`);
+    else if (a.includedHoursRemaining !== null) {
+      lines.push(`${prefix}plan ${a.plan ?? "?"}: ${a.includedHoursRemaining.toFixed(1)} of ${a.includedHours} included machine hours left until ${String(a.periodEnd).slice(0, 10)}.`);
+    }
+    if (a.monthSpendDollars !== null && a.monthSpendDollars !== undefined) {
+      const left =
+        a.creditRemainingDollars !== null && a.creditRemainingDollars !== undefined
+          ? `; $${a.creditRemainingDollars.toFixed(2)} allowance left`
+          : "";
+      lines.push(`${prefix}spent this month: $${a.monthSpendDollars.toFixed(2)}${left}.`);
+    }
+    if (a.walletDollars) lines.push(`${prefix}wallet/credits: $${a.walletDollars.toFixed(2)}.`);
   }
-  if (a.walletDollars) lines.push(`Wallet: $${a.walletDollars.toFixed(2)}.`);
   return lines.join("\n");
 }
 
@@ -126,6 +136,7 @@ async function main() {
     allowPositionals: true,
     options: {
       size: { type: "string" },
+      provider: { type: "string" },
       force: { type: "boolean" },
       hours: { type: "string" },
       off: { type: "boolean" },
@@ -156,10 +167,10 @@ async function main() {
         const spend = (name: string) => report.machines.find((c: Json) => c.name === name);
         if (machines.length) {
           table([
-            ["NAME", "STATE", "SIZE", "TODAY", "MONTH", "BUDGET/DAY"],
+            ["NAME", "PROVIDER", "STATE", "SIZE", "TODAY", "MONTH", "BUDGET/DAY"],
             ...machines.map((x: Json) => {
               const c = spend(x.name);
-              return [x.name, x.state, x.size, money(c?.today), money(c?.month), x.dailyBudget ? `$${x.dailyBudget}${c?.overBudget ? " (over)" : ""}` : "-"];
+              return [x.name, x.provider, x.state, x.size, money(c?.today), money(c?.month), x.dailyBudget ? `$${x.dailyBudget}${c?.overBudget ? " (over)" : ""}` : "-"];
             }),
           ]);
         }
@@ -168,16 +179,16 @@ async function main() {
       if (values.json) return print(machines);
       if (machines.length === 0) return console.log("No machines. Create one with: tender new <name>");
       table([
-        ["NAME", "STATE", "SIZE", "ACTIVITY", "PROXY", "LAST WAKE", "NEXT DUE"],
-        ...machines.map((x: Json) => [x.name, x.state, x.size, describeWatchdog(x.watchdog), x.proxyUrl, ago(x.lastWakeAt), x.nextDueAt ?? "-"]),
+        ["NAME", "PROVIDER", "STATE", "SIZE", "ACTIVITY", "PROXY", "LAST WAKE", "NEXT DUE"],
+        ...machines.map((x: Json) => [x.name, x.provider, x.state, x.size, describeWatchdog(x.watchdog), x.proxyUrl, ago(x.lastWakeAt), x.nextDueAt ?? "-"]),
       ]);
       return;
     }
     case "new": {
       console.error(`Creating ${need(a, "name")} (about a minute)...`);
-      const out = await call("POST", "/machines", { name: a, size: values.size });
+      const out = await call("POST", "/machines", { name: a, size: values.size, provider: values.provider });
       if (values.json) return print(out);
-      console.log(`Created ${out.machine.name} (${out.machine.size}), T3 ${out.machine.t3Version}.`);
+      console.log(`Created ${out.machine.name} (${out.machine.provider}, ${out.machine.size}), T3 ${out.machine.t3Version}.`);
       return printPairing(out.pairing);
     }
     case "pair":
@@ -267,7 +278,7 @@ async function main() {
       return console.log(`Deleted ${a}.`);
     }
     case "acquire": {
-      const out = await call("POST", "/acquire", { project: values.project, size: values.size });
+      const out = await call("POST", "/acquire", { project: values.project, size: values.size, provider: values.provider });
       if (values.json) return print(out);
       console.log(`${out.reason}.`);
       console.log(`environmentId ${out.environmentId}${out.projectId ? `, projectId ${out.projectId}` : ""}`);

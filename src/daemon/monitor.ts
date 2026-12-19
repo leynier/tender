@@ -1,11 +1,11 @@
 import type { Machines } from "./machines.ts";
 import type { MachineRow } from "./store.ts";
-import type { WatchdogStatus } from "./watchdogClient.ts";
-import { isRunning, isStopped } from "./boat.ts";
+import type { WatchdogStatus } from "./watchdogclient.ts";
+import { isSandboxRunning, isSandboxStopped, isProviderName, type Provider, type ProviderName, type ProviderSandbox } from "./provider.ts";
 import { errorMessage, log } from "../shared/log.ts";
 
 const WATCHDOG_POLL_MS = 5_000;
-const BOAT_POLL_MS = 20_000;
+const PROVIDER_POLL_MS = 20_000;
 const REAPER_MS = 60_000;
 const SCHEDULER_MS = 30_000;
 /** Wake this long before T3's next due work, for work that came due while the machine slept. */
@@ -25,7 +25,7 @@ const TRIAL_EXTEND_MS = 30 * 60_000;
  */
 export type DrainHandler = (row: MachineRow, manifest: NonNullable<WatchdogStatus["manifest"]>) => Promise<boolean>;
 
-/** Background loops: watchdog status, boat state, the reaper and scheduled wakes. */
+/** Background loops: watchdog status, provider state, the reaper and scheduled wakes. */
 export class Monitor {
   private readonly machines: Machines;
   private timers: NodeJS.Timeout[] = [];
@@ -60,7 +60,7 @@ export class Monitor {
       this.timers.push(setInterval(run, ms));
     };
     every(WATCHDOG_POLL_MS, () => this.pollWatchdogs());
-    every(BOAT_POLL_MS, () => this.pollBoat());
+    every(PROVIDER_POLL_MS, () => this.pollProviders());
     every(REAPER_MS, () => this.reap());
     every(SCHEDULER_MS, () => this.schedule());
   }
@@ -92,6 +92,18 @@ export class Monitor {
       if (row.state === "draining") this.machines.markRunning(row);
       return;
     }
+    if (status.phase === "stopping") {
+      // instabox has no provider credential on the machine: its watchdog announces stopping and
+      // tender pauses it here. Boat machines stop themselves with the boat CLI.
+      if (row.provider === "instabox" && row.sandboxId && !this.machines.isWaking(row.id)) {
+        try {
+          if (this.machines.get(row.id).state !== "sleeping") await this.machines.watchdogStop(row.id);
+        } catch (error) {
+          log("machine.watchdog_stop_failed", { id: row.id, error: errorMessage(error) });
+        }
+      }
+      return;
+    }
     if (status.phase === "draining" && status.manifest && !status.acked && !status.sleepBroken) {
       const sequence = status.manifest.sequence;
       if (this.draining.get(row.id) === sequence) return;
@@ -118,7 +130,7 @@ export class Monitor {
       }
       log("machine.overdue_stop", { id: row.id, name: row.name });
       try {
-        await this.machines.boat.stop(row.sandboxId);
+        await this.machines.providerFor(row).sleep(row.sandboxId);
       } catch (error) {
         log("machine.overdue_stop_failed", { id: row.id, error: errorMessage(error) });
         await watchdog.overdueStop(true).catch(() => {});
@@ -126,41 +138,66 @@ export class Monitor {
     }
   }
 
-  private async pollBoat() {
+  private async pollProviders() {
     const rows = this.machines.list().filter((r) => r.sandboxId && r.state !== "creating" && r.state !== "deleting");
     if (rows.length === 0) return;
-    const sandboxes = new Map((await this.machines.boat.list()).map((s) => [s.id, s]));
-    const trial = await this.machines.boat.isTrial();
+    const byProvider = new Map<ProviderName, MachineRow[]>();
     for (const row of rows) {
-      const sandbox = sandboxes.get(row.sandboxId!);
-      if (!sandbox) continue;
-      // A trial machine would stop at its lifetime's end: pushed back in its last 30 minutes.
-      if (trial && isRunning(sandbox) && sandbox.archiveAfter && Date.parse(sandbox.archiveAfter) - Date.now() < TRIAL_EXTEND_MS) {
-        await this.machines.boat.extend(sandbox.id).catch((e) => log("machine.extend_failed", { id: row.id, error: errorMessage(e) }));
+      const list = byProvider.get(row.provider) ?? [];
+      list.push(row);
+      byProvider.set(row.provider, list);
+    }
+    for (const [name, providerRows] of byProvider) {
+      const provider = this.machines.providers.get(name);
+      if (!provider) continue;
+      let sandboxes: Map<string, ProviderSandbox>;
+      let trial = false;
+      try {
+        sandboxes = new Map((await provider.list()).map((s) => [s.id, s]));
+        trial = await provider.isTrial();
+      } catch (error) {
+        log("monitor.provider_list_failed", { provider: name, error: errorMessage(error) });
+        continue;
       }
-      if (isStopped(sandbox)) {
-        this.lastStatus.delete(row.id);
-        this.draining.delete(row.id);
-        this.machines.markStopped(row, sandbox);
-      } else if (isRunning(sandbox) && row.state === "sleeping" && !this.machines.isWaking(row.id)) {
-        // Resumed elsewhere (the boat dashboard, the CLI): it serves again.
-        this.machines.markRunning(row);
+      for (const row of providerRows) {
+        const sandbox = sandboxes.get(row.sandboxId!);
+        if (!sandbox) continue;
+        // A trial machine would stop at its lifetime's end: pushed back in its last 30 minutes.
+        if (trial && isSandboxRunning(sandbox) && sandbox.archiveAfter && Date.parse(sandbox.archiveAfter) - Date.now() < TRIAL_EXTEND_MS) {
+          await provider.extend(sandbox.id).catch((e) => log("machine.extend_failed", { id: row.id, error: errorMessage(e) }));
+        }
+        if (isSandboxStopped(sandbox)) {
+          this.lastStatus.delete(row.id);
+          this.draining.delete(row.id);
+          this.machines.markStopped(row, sandbox);
+        } else if (isSandboxRunning(sandbox) && row.state === "sleeping" && !this.machines.isWaking(row.id)) {
+          // Resumed elsewhere (the provider's dashboard, the CLI): it serves again.
+          this.machines.markRunning(row);
+        }
       }
     }
   }
 
-  /** Deletes queued sandboxes until boat's own list confirms each gone. */
+  /** Deletes queued sandboxes until each provider's own list confirms them gone. */
   private async reap() {
-    const queue = this.machines.store.db.prepare("SELECT sandbox_id AS id, reason, since, attempts FROM reaper").all() as {
+    const queue = this.machines.store.db.prepare("SELECT sandbox_id AS id, provider, reason, since, attempts FROM reaper").all() as {
       id: string;
+      provider: string;
       reason: string;
       since: number;
       attempts: number;
     }[];
     if (queue.length === 0) return;
+    const providerNames = new Set<ProviderName>();
     for (const item of queue) {
+      const provider = isProviderName(item.provider) ? this.machines.providers.get(item.provider) : undefined;
+      if (!provider) {
+        log("reaper.unknown_provider", { sandboxId: item.id, provider: item.provider });
+        continue;
+      }
+      providerNames.add(provider.name);
       try {
-        await this.machines.boat.delete(item.id);
+        await provider.delete(item.id);
       } catch (error) {
         this.machines.store.db
           .prepare("UPDATE reaper SET attempts = attempts + 1, last_error = ? WHERE sandbox_id = ?")
@@ -168,10 +205,19 @@ export class Monitor {
         if (Date.now() - item.since > REAPER_WARN_MS) log("reaper.stuck", { sandboxId: item.id, reason: item.reason, error: errorMessage(error) });
       }
     }
-    // Confirmed only by boat's list, never by a delete's answer alone.
-    const present = new Set((await this.machines.boat.list()).filter((s) => s.state !== "cancelled").map((s) => s.id));
+    // Confirmed only by the provider's list, never by a delete's answer alone.
+    const present = new Map<ProviderName, Set<string>>();
+    for (const name of providerNames) {
+      const provider = this.machines.providers.get(name) as Provider;
+      try {
+        present.set(name, new Set((await provider.list()).filter((s) => s.rawState !== "cancelled" && s.rawState !== "deleted").map((s) => s.id)));
+      } catch (error) {
+        log("reaper.list_failed", { provider: name, error: errorMessage(error) });
+      }
+    }
     for (const item of queue) {
-      if (!present.has(item.id)) {
+      const gone = present.get(item.provider as ProviderName);
+      if (gone && !gone.has(item.id)) {
         this.machines.store.db.prepare("DELETE FROM reaper WHERE sandbox_id = ?").run(item.id);
         log("reaper.deleted", { sandboxId: item.id, reason: item.reason });
       }

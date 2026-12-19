@@ -1,8 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { ProviderName } from "./provider.ts";
 
-/** Lifecycle of a machine as tender sees it. Boat's own state is read separately. */
+/** Lifecycle of a machine as tender sees it. The provider's own state is read separately. */
 export type MachineState =
   | "creating"
   | "running"
@@ -15,6 +16,7 @@ export type MachineState =
 export interface MachineRow {
   id: string;
   name: string;
+  provider: ProviderName;
   sandboxId: string | null;
   size: string;
   state: MachineState;
@@ -125,11 +127,15 @@ const MIGRATIONS: string[] = [
      added_at INTEGER NOT NULL,
      PRIMARY KEY (machine_id, hub_project)
    )`,
+  // Which cloud runs each machine, and which provider deletes each queued reaper sandbox.
+  `ALTER TABLE machines ADD COLUMN provider TEXT NOT NULL DEFAULT 'boat';
+   ALTER TABLE reaper ADD COLUMN provider TEXT NOT NULL DEFAULT 'boat';`,
 ];
 
 const COLUMNS: Record<keyof MachineRow, string> = {
   id: "id",
   name: "name",
+  provider: "provider",
   sandboxId: "sandbox_id",
   size: "size",
   state: "state",

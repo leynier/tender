@@ -7,7 +7,7 @@ import { captureForSleep } from "./capture.ts";
 import { MachineRuntime } from "./runtime.ts";
 import { MachineProxy } from "./server.ts";
 import { errorMessage, log } from "../../shared/log.ts";
-import type { WatchdogStatus } from "../watchdogClient.ts";
+import type { WatchdogStatus } from "../watchdogclient.ts";
 
 /** Starts one proxy per machine, follows machine changes, and owns pairing. */
 export class ProxyManager {

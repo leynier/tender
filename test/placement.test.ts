@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { choose, type Candidate } from "../src/daemon/placement.ts";
 
-const m = (name: string, patch: { size?: string; state?: string; working?: number; hasProject?: boolean; overBudget?: boolean } = {}): Candidate => ({
-  row: { id: name, name, size: patch.size ?? "default", state: (patch.state ?? "running") as Candidate["row"]["state"] },
+const m = (
+  name: string,
+  patch: { provider?: "boat" | "instabox"; size?: string; state?: string; working?: number; hasProject?: boolean; overBudget?: boolean } = {},
+): Candidate => ({
+  row: {
+    id: name,
+    name,
+    provider: patch.provider ?? "boat",
+    size: patch.size ?? "default",
+    state: (patch.state ?? "running") as Candidate["row"]["state"],
+  },
   working: patch.working ?? 0,
   hasProject: patch.hasProject ?? false,
   overBudget: patch.overBudget ?? false,
@@ -47,5 +56,11 @@ describe("placement", () => {
   it("a size request only takes machines that large or larger", () => {
     const c = choose([m("a"), m("b", { size: "large", state: "sleeping" })], { ...opts, size: "large" });
     expect(c).toMatchObject({ kind: "use", id: "b" });
+  });
+
+  it("a provider request only uses and creates machines on that provider", () => {
+    const c = choose([m("a"), m("b", { provider: "instabox" })], { ...opts, provider: "instabox" });
+    expect(c).toMatchObject({ kind: "use", id: "b" });
+    expect(choose([m("a")], { ...opts, provider: "instabox" }).kind).toBe("create");
   });
 });
