@@ -15,7 +15,7 @@ import { errorMessage, log } from "../../shared/log.ts";
 
 type Json = any;
 
-const CORS_HEADERS = {
+export const CORS_HEADERS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "authorization, b3, traceparent, content-type, dpop, x-t3-orchestration-protocol",
