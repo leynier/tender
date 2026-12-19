@@ -65,6 +65,13 @@ describe("agent CLI provisioning", () => {
     expect(provision).toContain("https://antigravity.google/cli/install.sh");
     expect(provision).toContain('Environment=PATH=$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin');
     expect(provision).toContain('"$agy_bin" update');
+    expect(provision).toContain('ln -sfn "$opencode_bin" "$HOME/.local/bin/opencode"');
+    expect(provision).toContain("binaryPath: process.env.OPENCODE_BIN");
+    expect(provision).toContain("OPENCODE_AUTH_B64");
+    expect(provision).toContain("antigravity-acp");
+    expect(provision).toContain("antigravity-oauth-token");
+    expect(provision).toContain('{"auth":{"type":"oauth-personal"}}');
+    expect(provision).toContain('"$agy_bin" usage --json');
   });
 
   it("unpacks an optional machine-config bundle and runs install.sh when the hash changed", () => {

@@ -11,7 +11,7 @@ import type { MachineRow } from "./store.ts";
 import { HttpError } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 import { t3Call, t3SubscribeUntil } from "../shared/t3rpc.ts";
-import { catalogFrom, mapModelPrefs, sameFavorites, samePrefs } from "./modelprefs.ts";
+import { mapModelPrefs, sameFavorites, samePrefs, catalogsReady } from "./modelprefs.ts";
 
 type Json = any;
 
@@ -221,7 +221,7 @@ export class Hub {
       t3Call(machine.url, machine.token, "server.getSettings", {}),
       t3Call(machine.url, machine.token, "server.getConfig", {}),
     ]);
-    if (catalogFrom(hubConfig).length === 0 || catalogFrom(machineConfig).length === 0) return false;
+    if (!catalogsReady(hubConfig, machineSettings, machineConfig)) return false;
     const mapped = mapModelPrefs(hubSettings, hubConfig, machineSettings, machineConfig);
     for (const upsert of mapped.customModelUpserts) {
       await t3Call(machine.url, machine.token, "server.updateSettings", {

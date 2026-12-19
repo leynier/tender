@@ -15,6 +15,7 @@
 #   MACHINE_ENV     extra KEY=VALUE lines for T3's environment (secret-safe: written 0600)
 #   ENABLE_COPILOT  1 to add Copilot (ACP registry) as a provider; it reads COPILOT_GITHUB_TOKEN
 #   ANTIGRAVITY_TOKEN_B64  a kept Antigravity sign-in, written when the machine has none
+#   OPENCODE_AUTH_B64      the hub OpenCode login, written when the machine has none
 #   MACHINE_CONFIG_B64     optional gzip tar of a host directory; empty skips the copy.
 #                          Left unexported: a value over 128 KiB cannot go in the environment.
 #   MACHINE_CONFIG_HASH    hash of that tar; an unchanged hash skips unpack and install.sh
@@ -155,6 +156,8 @@ case "$(cli_current "$opencode_bin")" in
     exit 1
     ;;
 esac
+# Login shells and a T3 service that missed the drop-in still find 1.x in /usr/local/bin.
+ln -sfn "$opencode_bin" "$HOME/.local/bin/opencode"
 
 agy_bin="$HOME/.local/bin/agy"
 agy_latest="$(cli_latest "$(latest_text "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$(agy_platform).json" | json_field version)")"
@@ -173,14 +176,18 @@ require_cli "Antigravity" "$agy_bin" "$agy_latest"
 # 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
 settings="$HOME/.t3/userdata/settings.json"
 before="$(cat "$settings" 2>/dev/null || true)"
-COPILOT="${ENABLE_COPILOT:-0}" OPENCODE="$([ -n "${CCS_URL:-}" ] && echo 1 || echo 0)" node -e '
+COPILOT="${ENABLE_COPILOT:-0}" OPENCODE="$([ -n "${CCS_URL:-}" ] && echo 1 || echo 0)" OPENCODE_BIN="$opencode_bin" node -e '
   const fs = require("fs"), f = process.argv[1];
   const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
   s.linkedEnvironmentsEnabled = true;
   // Providers beyond Claude and Codex, added once: a choice made later in T3 stays.
   const instances = (s.providerInstances ??= {});
   const add = (id, value) => { if (!instances[id]) instances[id] = value; };
-  if (process.env.OPENCODE === "1") add("opencode", { driver: "opencode", enabled: true });
+  if (process.env.OPENCODE === "1") {
+    const current = instances.opencode ?? { driver: "opencode", enabled: true };
+    instances.opencode = { ...current, driver: "opencode", enabled: current.enabled !== false,
+      config: { ...(current.config ?? {}), binaryPath: process.env.OPENCODE_BIN } };
+  }
   add("antigravity", { driver: "antigravity", displayName: "Antigravity", enabled: true });
   if (process.env.COPILOT === "1") add("acpRegistry_github_copilot", {
     driver: "acpRegistry", displayName: "Copilot", enabled: true,
@@ -231,13 +238,67 @@ if [ -n "${CCS_URL:-}" ]; then
 }
 JSON
 fi
-# Antigravity: the sign-in kept from another machine, so one Google sign-in serves them all. A
-# machine's own sign-in is never replaced.
-ag_token="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
-if [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] && [ ! -s "$ag_token" ]; then
-  mkdir -p "$(dirname "$ag_token")"
-  (umask 077 && printf '%s' "$ANTIGRAVITY_TOKEN_B64" | base64 -d >"$ag_token")
+# OpenCode models on the hub come from this login. Written only when the machine has none.
+oc_auth="$HOME/.local/share/opencode/auth.json"
+if [ -n "${OPENCODE_AUTH_B64:-}" ] && [ ! -s "$oc_auth" ]; then
+  mkdir -p "$(dirname "$oc_auth")"
+  (umask 077 && printf '%s' "$OPENCODE_AUTH_B64" | base64 -d >"$oc_auth")
   restart_t3=1
+fi
+# Antigravity: the sign-in kept from another machine, so one Google sign-in serves them all. A
+# machine's own sign-in is never replaced. T3 Code reads the instance profile, not the CLI file.
+write_kept_token() {
+  local dest="$1"
+  [ -n "${ANTIGRAVITY_TOKEN_B64:-}" ] || return 0
+  mkdir -p "$(dirname "$dest")"
+  local kept
+  kept="$(mktemp)"
+  (umask 077 && printf '%s' "$ANTIGRAVITY_TOKEN_B64" | base64 -d >"$kept")
+  if [ -s "$dest" ]; then
+    local dest_exp kept_exp
+    dest_exp="$(node -e 'try{process.stdout.write(String(Date.parse(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).token.expiry)||0))}catch{process.stdout.write("0")}' "$dest")"
+    kept_exp="$(node -e 'try{process.stdout.write(String(Date.parse(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).token.expiry)||0))}catch{process.stdout.write("0")}' "$kept")"
+    if [ "$kept_exp" -le "$dest_exp" ]; then
+      rm -f "$kept"
+      return 0
+    fi
+  fi
+  (umask 077 && cat "$kept" >"$dest")
+  rm -f "$kept"
+  restart_t3=1
+}
+ag_cli_token="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+ag_profile="$(printf '%s' antigravity | sha256sum | awk '{print $1}')"
+ag_t3_dir="$HOME/.t3/userdata/providers/antigravity/$ag_profile/antigravity-acp"
+ag_t3_token="$ag_t3_dir/antigravity-oauth-token"
+mkdir -p "$ag_t3_dir"
+if [ ! -s "$ag_t3_dir/settings.json" ]; then
+  (umask 077 && printf '%s\n' '{"auth":{"type":"oauth-personal"}}' >"$ag_t3_dir/settings.json")
+  restart_t3=1
+fi
+write_kept_token "$ag_cli_token"
+write_kept_token "$ag_t3_token"
+# The kept access token expires. `agy usage` refreshes the CLI file; T3 reads the profile copy.
+if [ -x "$agy_bin" ] && [ -s "$ag_cli_token" ]; then
+  timeout 30 "$agy_bin" usage --json >/dev/null 2>&1 || true
+fi
+if [ -s "$ag_cli_token" ] || [ -s "$ag_t3_token" ]; then
+  AG_CLI="$ag_cli_token" AG_T3="$ag_t3_token" node -e '
+    const fs = require("fs");
+    const cli = process.env.AG_CLI, t3 = process.env.AG_T3;
+    const expiry = (p) => {
+      try { return Date.parse(JSON.parse(fs.readFileSync(p, "utf8")).token.expiry) || 0; }
+      catch { return 0; }
+    };
+    const src = expiry(cli) >= expiry(t3) ? cli : t3;
+    if (!fs.existsSync(src)) process.exit(0);
+    for (const dest of [cli, t3]) {
+      fs.mkdirSync(require("path").dirname(dest), { recursive: true });
+      if (dest !== src) fs.copyFileSync(src, dest);
+      fs.chmodSync(dest, 0o600);
+    }
+  '
+  # No T3 restart: it reads the token each time it starts agy, and a restart drops every client.
 fi
 dropin_body="[Service]
 Environment=PATH=$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
