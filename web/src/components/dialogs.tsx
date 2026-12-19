@@ -237,7 +237,7 @@ export function SleepDialog({ machine, onClose, run }: { machine: Machine; onClo
       onClose={onClose}
       submit={async () => run(machine, "Sleep", () => api("POST", machinePath(machine.name, "/sleep"), { force }), `${machine.name} is going to sleep`)}
     >
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex cursor-pointer items-center gap-2 text-sm">
         <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} className="size-4 accent-primary" />
         Stop at once, even if an agent is working
       </label>

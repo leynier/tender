@@ -290,7 +290,7 @@ export function MachineCard(props: {
         type="button"
         onClick={() => setExpanded((x) => !x)}
         aria-expanded={expanded}
-        className="flex items-center gap-1 border-t px-4 py-2 text-left text-sm text-muted-foreground hover:text-foreground"
+        className="flex cursor-pointer items-center gap-1 border-t px-4 py-2 text-left text-sm text-muted-foreground hover:text-foreground"
       >
         <ChevronDown className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
         {expanded ? "Hide details" : "Wakes, apps, spend and links"}
