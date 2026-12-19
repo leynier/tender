@@ -8,7 +8,7 @@
 
 <p>
 <a href="https://github.com/leynier/tender/actions/workflows/ci.yml"><img src="https://github.com/leynier/tender/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+<a href="license"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
 <a href="package.json"><img src="https://img.shields.io/badge/node-24-339933.svg?logo=node.js&logoColor=white" alt="Node 24"></a>
 </p>
 
@@ -119,4 +119,4 @@ The sleep-aware proxy, the RPC policies, the watchdog and the provisioning scrip
 
 ## License
 
-[MIT](LICENSE)
+[MIT](license)

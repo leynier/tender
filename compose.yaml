@@ -3,6 +3,7 @@ services:
   tender:
     build:
       context: .
+      dockerfile: dockerfile
       args:
         TENDER_COMMIT: ${TENDER_COMMIT:-unknown}
     image: tender:${TENDER_IMAGE_TAG:-local}

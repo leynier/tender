@@ -1,6 +1,6 @@
 import type { Machines } from "./machines.ts";
 import type { MachineRow } from "./store.ts";
-import type { WatchdogStatus } from "./watchdogClient.ts";
+import type { WatchdogStatus } from "./watchdogclient.ts";
 import { isSandboxRunning, isSandboxStopped, isProviderName, type Provider, type ProviderName, type ProviderSandbox } from "./provider.ts";
 import { errorMessage, log } from "../shared/log.ts";
 

@@ -5,7 +5,7 @@ import { loadConfig, readSecret } from "./config.ts";
 import { Store } from "./store.ts";
 import { Router } from "./router.ts";
 import { Boat } from "./boat.ts";
-import { BoatProvider } from "./boatProvider.ts";
+import { BoatProvider } from "./boatprovider.ts";
 import { Instabox } from "./instabox.ts";
 import { isProviderName, type Provider, type ProviderName } from "./provider.ts";
 import { Machines, loadAssets } from "./machines.ts";

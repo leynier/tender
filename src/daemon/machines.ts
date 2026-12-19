@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { readSecret, type Config } from "./config.ts";
 import type { MachineRow, MachineState, Store } from "./store.ts";
-import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogClient.ts";
+import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogclient.ts";
 import { HttpError, randomToken } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
