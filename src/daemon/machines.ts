@@ -314,8 +314,6 @@ export class Machines extends EventEmitter<MachineEvents> {
       MACHINE_NAME: row.name,
       SANDBOX_ID: row.sandboxId,
       STOP_PROVIDER: provider.name,
-      CONTROL_URL: provider.name === "instabox" ? `http://${this.config.publicHost}:${this.config.apiPort}` : "",
-      TENDER_MACHINE_ID: provider.name === "instabox" ? row.id : "",
       WATCHDOG_SECRET: row.watchdogSecret ?? "",
       SLEEP_AFTER: String(this.config.sleepAfterSecs),
       MINT_UPSTREAM: opts.mintUpstream ? "1" : "0",

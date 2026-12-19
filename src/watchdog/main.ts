@@ -49,12 +49,8 @@ interface Config {
   t3Token: string;
   sleepAfterSecs: number;
   sandbox: string;
-  /** How this machine sleeps: `boat` runs the boat CLI; `instabox` calls tender's sleep route. */
+  /** How this machine sleeps: `boat` runs the boat CLI; `instabox` asks tender by announcing stopping. */
   provider?: "boat" | "instabox";
-  /** Tender's API base reachable from an InstaBox machine (its NetBird address). */
-  controlUrl?: string | null;
-  /** This machine's id in tender, for the sleep callback. */
-  machineId?: string | null;
   /** ccs-remote for Codex, without /v1; null leaves Codex alone. */
   codexBaseUrl?: string | null;
 }
@@ -366,21 +362,8 @@ function stopSelf() {
   markStopping(acked ? "stopping sandbox" : "stopping sandbox without tender's ack");
   selfStopAt = stopRequestedAt;
   const started = stopRequestedAt;
-  if (config.provider === "instabox" && config.controlUrl && config.machineId) {
-    const url = `${config.controlUrl.replace(/\/+$/, "")}/internal/machines/${encodeURIComponent(config.machineId)}/sleep`;
-    fetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${config.secret}`, "content-type": "application/json" },
-      body: "{}",
-      signal: AbortSignal.timeout(STOP_SETTLE_MS),
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error(`tender answered ${res.status}`);
-      })
-      .catch((e) => {
-        log("tender stop failed", (e as Error).message);
-        if (phase === "stopping" && stopRequestedAt === started) stopFailedNow();
-      });
+  if (config.provider === "instabox") {
+    // tender's monitor polls /status: seeing phase "stopping", it pauses this machine.
     return;
   }
   boat(["stop", config.sandbox], STOP_SETTLE_MS).catch((e) => {

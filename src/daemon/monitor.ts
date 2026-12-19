@@ -92,6 +92,18 @@ export class Monitor {
       if (row.state === "draining") this.machines.markRunning(row);
       return;
     }
+    if (status.phase === "stopping") {
+      // InstaBox has no provider credential on the machine: its watchdog announces stopping and
+      // tender pauses it here. Boat machines stop themselves with the boat CLI.
+      if (row.provider === "instabox" && row.sandboxId && !this.machines.isWaking(row.id)) {
+        try {
+          if (this.machines.get(row.id).state !== "sleeping") await this.machines.watchdogStop(row.id);
+        } catch (error) {
+          log("machine.watchdog_stop_failed", { id: row.id, error: errorMessage(error) });
+        }
+      }
+      return;
+    }
     if (status.phase === "draining" && status.manifest && !status.acked && !status.sleepBroken) {
       const sequence = status.manifest.sequence;
       if (this.draining.get(row.id) === sequence) return;

@@ -7,7 +7,6 @@
 #   MACHINE_NAME    shown to other devices (T3 Connect, linked environments)
 #   SANDBOX_ID      the sandbox's own id, for the watchdog's `boat stop`
 #   STOP_PROVIDER   boat or instabox: how the watchdog asks for sleep
-#   CONTROL_URL TENDER_MACHINE_ID  tender's API and this machine's id, for an InstaBox watchdog
 #   WATCHDOG_SECRET bearer the daemon uses on the watchdog
 #   SLEEP_AFTER     idle seconds before the watchdog drains
 #   MINT_UPSTREAM   1 to issue the proxy's long-lived T3 session (first provision only)
@@ -260,12 +259,11 @@ if [ -z "$watchdog_token" ]; then
   watchdog_token="$("$t3" auth session issue --token-only --ttl 3650d --label tender-watchdog --scope orchestration:read --scope access:read --scope terminal:read)"
 fi
 SECRET="$WATCHDOG_SECRET" TOKEN="$watchdog_token" SLEEP="$SLEEP_AFTER" SANDBOX="$SANDBOX_ID" CODEX="${CCS_URL:-}" \
-  PROVIDER="${STOP_PROVIDER:-boat}" CONTROL="${CONTROL_URL:-}" MACHINE_ID="${TENDER_MACHINE_ID:-}" node -e '
+  PROVIDER="${STOP_PROVIDER:-boat}" node -e '
   const e = process.env;
   require("fs").writeFileSync(process.argv[1], JSON.stringify({
     secret: e.SECRET, t3Token: e.TOKEN, sleepAfterSecs: Number(e.SLEEP), sandbox: e.SANDBOX,
-    provider: e.PROVIDER || "boat", controlUrl: e.CONTROL || null, machineId: e.MACHINE_ID || null,
-    codexBaseUrl: e.CODEX || null
+    provider: e.PROVIDER || "boat", codexBaseUrl: e.CODEX || null
   }, null, 2), { mode: 0o600 });
 ' "$config"
 printf '%s' "$WATCHDOG_B64" | base64 -d >"$dir/watchdog.mjs.next"
