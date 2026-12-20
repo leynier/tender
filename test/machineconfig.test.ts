@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
@@ -7,6 +7,17 @@ import { machineRevision, packMachineConfig } from "../src/daemon/machineconfig.
 import { provisionAssignments } from "../src/daemon/machines.ts";
 
 describe("packMachineConfig", () => {
+  it("skips a directory it cannot read instead of failing, as a replaced bind mount reads", () => {
+    const locked = mkdtempSync(join(tmpdir(), "tender-locked-config-"));
+    writeFileSync(join(locked, "AGENTS.md"), "x");
+    chmodSync(locked, 0o000);
+    try {
+      expect(packMachineConfig(locked)).toBeNull();
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
   it("skips a missing, empty, or unset directory", () => {
     expect(packMachineConfig("")).toBeNull();
     expect(packMachineConfig(join(tmpdir(), "tender-missing-machine-config"))).toBeNull();

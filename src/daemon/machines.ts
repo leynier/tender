@@ -373,8 +373,10 @@ export class Machines extends EventEmitter<MachineEvents> {
     const wakeId = Number(
       this.store.db.prepare("INSERT INTO wakes (machine_id, at, reason) VALUES (?, ?, ?)").run(row.id, started, reason).lastInsertRowid,
     );
-    const finish = (ok: boolean) =>
-      this.store.db.prepare("UPDATE wakes SET ok = ?, duration_ms = ? WHERE id = ?").run(ok ? 1 : 0, Date.now() - started, wakeId);
+    const finish = (ok: boolean, error?: string) =>
+      this.store.db
+        .prepare("UPDATE wakes SET ok = ?, duration_ms = ?, error = ? WHERE id = ?")
+        .run(ok ? 1 : 0, Date.now() - started, error ?? null, wakeId);
     const promise = this.mutex
       .run(row.id, () => this.doWake(row.id))
       .then(
@@ -384,7 +386,7 @@ export class Machines extends EventEmitter<MachineEvents> {
           return r;
         },
         (error) => {
-          finish(false);
+          finish(false, errorMessage(error));
           log("machine.wake_failed", { id: row.id, name: row.name, reason, error: errorMessage(error) });
           this.update(row.id, { lastError: `wake failed: ${errorMessage(error)}` });
           throw error;
@@ -630,9 +632,15 @@ PY`,
     const row = this.get(idOrName);
     return (
       this.store.db
-        .prepare("SELECT at, reason, ok, duration_ms AS durationMs FROM wakes WHERE machine_id = ? ORDER BY at DESC LIMIT ?")
-        .all(row.id, limit) as { at: number; reason: string; ok: number | null; durationMs: number | null }[]
-    ).map((w) => ({ at: new Date(w.at).toISOString(), reason: w.reason, ok: w.ok === null ? null : w.ok === 1, durationMs: w.durationMs }));
+        .prepare("SELECT at, reason, ok, duration_ms AS durationMs, error FROM wakes WHERE machine_id = ? ORDER BY at DESC LIMIT ?")
+        .all(row.id, limit) as { at: number; reason: string; ok: number | null; durationMs: number | null; error: string | null }[]
+    ).map((w) => ({
+      at: new Date(w.at).toISOString(),
+      reason: w.reason,
+      ok: w.ok === null ? null : w.ok === 1,
+      durationMs: w.durationMs,
+      error: w.error,
+    }));
   }
 }
 

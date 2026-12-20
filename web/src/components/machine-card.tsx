@@ -108,6 +108,7 @@ function MachineDetails({ machine, refreshKey }: { machine: Machine; refreshKey:
                   <TableCell className="whitespace-normal">
                     {w.reason}
                     {w.ok === false && <Badge variant="destructive" className="ml-2">failed</Badge>}
+                    {w.ok === false && w.error && <p className="mt-1 break-words text-xs text-destructive">{w.error}</p>}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{w.seconds === null ? "–" : duration(w.seconds)}</TableCell>
                   <TableCell className="text-right tabular-nums">{money(w as Partial<Spend>)}</TableCell>

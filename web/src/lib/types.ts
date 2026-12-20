@@ -69,6 +69,8 @@ export interface Wake {
   at: string;
   reason: string;
   ok: boolean | null;
+  /** Why the wake failed, when it did. */
+  error?: string | null;
   seconds: number | null;
   dollars: number | null;
 }
