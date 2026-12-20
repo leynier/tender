@@ -41,6 +41,8 @@ export interface WakeCost {
   reason: string;
   ok: boolean | null;
   durationMs: number | null;
+  /** Why the wake failed, when it did. */
+  error: string | null;
   /** Machine time from this wake to the next one (or now): what this wake cost. */
   seconds: number | null;
   dollars: number | null;

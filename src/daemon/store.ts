@@ -130,6 +130,8 @@ const MIGRATIONS: string[] = [
   // Which cloud runs each machine, and which provider deletes each queued reaper sandbox.
   `ALTER TABLE machines ADD COLUMN provider TEXT NOT NULL DEFAULT 'boat';
    ALTER TABLE reaper ADD COLUMN provider TEXT NOT NULL DEFAULT 'boat';`,
+  // Why a wake failed, shown in the panel's wake log.
+  `ALTER TABLE wakes ADD COLUMN error TEXT`,
 ];
 
 const COLUMNS: Record<keyof MachineRow, string> = {
