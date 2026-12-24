@@ -112,6 +112,15 @@ require_cli() {
   fi
 }
 
+# The user can update a machine's T3 from the app, past the release tender pins. T3 refuses an older
+# build on a newer database, so a machine ahead of the pin keeps its release.
+if [ "$live" = 0 ]; then
+  service_t3="$(sed -n 's#^ExecStart=.*/runtime/versions/\([^/]*\)/.*#\1#p' "$units/t3code.service" 2>/dev/null | tail -n 1)"
+  if [ -n "$service_t3" ] && [ "$(printf '%s\n%s\n' "$T3_VERSION" "$service_t3" | sort -V | tail -n 1)" = "$service_t3" ]; then
+    T3_VERSION="$service_t3"
+  fi
+fi
+
 # 1. T3, pinned. Restarted only when something it runs on changed: a restart drops every client.
 if [ "$live" = 0 ] && [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$T3_VERSION" ]; then
   if ! curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION="$T3_VERSION" sh >"$dir/install.log" 2>&1; then
@@ -320,7 +329,7 @@ if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p
   sudo loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || true
 fi
 if [ "$live" = 0 ]; then
-  "$t3" service install --allow-downgrade >/dev/null
+  "$t3" service install >/dev/null
   systemctl --user daemon-reload
   systemctl --user is-active --quiet t3code.service || restart_t3=1
   [ "$restart_t3" = 0 ] || systemctl --user restart t3code.service

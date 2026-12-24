@@ -33,7 +33,7 @@ describe("dueForRefresh", () => {
 });
 
 describe("DiskKeeper", () => {
-  const fleet = (rows: MachineRow[], fail: string[] = []) => {
+  const fleet = (rows: MachineRow[], fail: string[] = [], off: string[] = []) => {
     const woken: string[] = [];
     let concurrent = 0;
     let maxConcurrent = 0;
@@ -41,6 +41,7 @@ describe("DiskKeeper", () => {
       woken,
       max: () => maxConcurrent,
       list: () => rows,
+      wakeRefusal: (r: MachineRow) => (off.includes(r.id) ? "boat is turned off" : null),
       wake: async (id: string, reason: string) => {
         concurrent++;
         maxConcurrent = Math.max(maxConcurrent, concurrent);
@@ -59,6 +60,12 @@ describe("DiskKeeper", () => {
     expect(woken).toEqual(["b"]);
     expect(machines.woken).toEqual([`id-b:${REFRESH_REASON}`]);
     expect(machines.max()).toBe(1);
+  });
+
+  it("leaves a machine asleep while its provider is turned off", async () => {
+    const machines = fleet([row("a", { lastSleepAt: NOW - 15 * DAY })], [], ["id-a"]);
+    expect(await new DiskKeeper(machines, 13).sweep(NOW)).toEqual([]);
+    expect(machines.woken).toEqual([]);
   });
 
   it("does nothing when turned off with 0 days", async () => {

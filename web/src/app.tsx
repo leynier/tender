@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { Plus, RefreshCw } from "lucide-react";
+import { Plus, Power, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import {
   KeepAwakeDialog,
   PairDialog,
   ProjectDialog,
+  ProviderOffDialog,
   ResizeDialog,
   SleepDialog,
   type DialogKind,
@@ -25,7 +26,7 @@ import {
 import { MachineCard } from "@/components/machine-card";
 import { api, machinePath, onUnauthorized, readToken, saveToken } from "@/lib/api";
 import { money } from "@/lib/format";
-import type { CostReport, Machine, Pairing } from "@/lib/types";
+import type { CostAccount, CostReport, Machine, Pairing, Provider, ProviderSwitch } from "@/lib/types";
 
 function Login({ onSignedIn }: { onSignedIn: () => void }) {
   const [token, setToken] = useState("");
@@ -70,9 +71,51 @@ function Stat({ label, value, note, warn }: { label: string; value: string; note
   );
 }
 
+/** What is left of a provider's plan, and whether more use is billed on top of it. */
+function planLeft(a: CostAccount | undefined): { text: string; warn: boolean } {
+  if (!a) return { text: "Reading its plan…", warn: false };
+  const spent = a.monthSpendDollars === null || a.monthSpendDollars === undefined ? "" : `$${a.monthSpendDollars.toFixed(2)} used this month`;
+  if (a.trialHoursRemaining !== null) return { text: `${a.trialHoursRemaining}h of free trial left`, warn: a.trialHoursRemaining <= 0 };
+  if (a.includedHoursRemaining !== null) {
+    const until = a.periodEnd ? ` until ${new Date(a.periodEnd).toLocaleDateString()}` : "";
+    return a.includedHoursRemaining > 0
+      ? { text: `${a.includedHoursRemaining.toFixed(0)}h of ${a.includedHours?.toFixed(0)}h left${until}`, warn: false }
+      : { text: `No plan hours left${until}`, warn: true };
+  }
+  if (a.creditRemainingDollars !== null && a.creditRemainingDollars !== undefined) {
+    return a.creditRemainingDollars > 0
+      ? { text: `${spent}, $${a.creditRemainingDollars.toFixed(2)} of the plan left`, warn: false }
+      : { text: `${spent}, nothing left in the plan: more use is billed`, warn: true };
+  }
+  return { text: spent || "No plan figures", warn: false };
+}
+
+function ProviderCard({ provider: p, account, busy, onSwitch }: { provider: Provider; account: CostAccount | undefined; busy: boolean; onSwitch: () => void }) {
+  const plan = planLeft(account);
+  return (
+    <Card size="sm">
+      <CardContent className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-semibold">
+            {p.name} <span className={`text-sm font-normal ${p.enabled ? "text-emerald-300" : "text-muted-foreground"}`}>{p.enabled ? "on" : "off"}</span>
+          </p>
+          <p className={`text-sm ${plan.warn ? "text-destructive" : "text-muted-foreground"}`}>{plan.text}</p>
+          <p className="text-xs text-muted-foreground">
+            {p.awake} of {p.machines} awake
+          </p>
+        </div>
+        <Button variant="outline" size="sm" disabled={busy} onClick={onSwitch}>
+          <Power /> {p.enabled ? "Turn off" : "Turn on"}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function App() {
   const [needsToken, setNeedsToken] = useState(false);
   const [machines, setMachines] = useState<Machine[] | null>(null);
+  const [providers, setProviders] = useState<Provider[]>([]);
   const [costs, setCosts] = useState<CostReport | null>(null);
   const [version, setVersion] = useState<{ version: string; t3: string } | null>(null);
   const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -86,8 +129,9 @@ export function App() {
 
   const loadMachines = useCallback(async () => {
     try {
-      const [list, v] = await Promise.all([api<{ machines: Machine[] }>("GET", "/machines"), api<{ version: string; t3: string }>("GET", "/version")]);
+      const [list, v] = await Promise.all([api<{ machines: Machine[]; providers: Provider[] }>("GET", "/machines"), api<{ version: string; t3: string }>("GET", "/version")]);
       setMachines(list.machines);
+      setProviders(list.providers);
       setVersion(v);
     } catch (e) {
       if ((e as { status?: number }).status !== 401) toast.error(`Could not reach tender: ${(e as Error).message}`, { id: "reach" });
@@ -112,7 +156,9 @@ export function App() {
     stream.addEventListener("error", () => setLive(false));
     stream.addEventListener("machines", (e) => {
       setLive(true);
-      setMachines((JSON.parse((e as MessageEvent).data) as { machines: Machine[] }).machines);
+      const now = JSON.parse((e as MessageEvent).data) as { machines: Machine[]; providers: Provider[] };
+      setMachines(now.machines);
+      setProviders(now.providers);
     });
     stream.addEventListener("costs", (e) => setCosts(JSON.parse((e as MessageEvent).data) as CostReport));
     const fallback = setInterval(() => {
@@ -153,6 +199,30 @@ export function App() {
       })();
     },
     [loadMachines, loadCosts],
+  );
+
+  const switchProvider = useCallback(
+    async (name: string, enabled: boolean, force = false) => {
+      setBusy((b) => new Set(b).add(`provider:${name}`));
+      try {
+        const out = await api<ProviderSwitch>("POST", `/providers/${encodeURIComponent(name)}`, { enabled, force });
+        const notes = [
+          out.working.length ? `${out.working.join(", ")} will sleep when the agent finishes.` : "",
+          ...out.failed.map((f) => `${f.machine}: ${f.error}`),
+        ].filter(Boolean);
+        (out.failed.length ? toast.warning : toast.success)(`${name} is ${enabled ? "on" : "off"}`, { description: notes.join(" ") || undefined });
+      } catch (e) {
+        toast.error(`${name}: ${(e as Error).message}`);
+      } finally {
+        setBusy((b) => {
+          const next = new Set(b);
+          next.delete(`provider:${name}`);
+          return next;
+        });
+        await loadMachines();
+      }
+    },
+    [loadMachines],
   );
 
   const pair = useCallback(async (machine: Machine) => {
@@ -226,6 +296,20 @@ export function App() {
           <Stat label="Machine hours left" value={hoursLeft.value} note={hoursLeft.note} />
           <Stat label="Machines" value={machines ? String(machines.length) : "–"} note={`${awake} awake now`} />
         </section>
+
+        {providers.length > 0 && (
+          <section className="grid gap-3 md:grid-cols-2" aria-label="Providers">
+            {providers.map((p) => (
+              <ProviderCard
+                key={p.name}
+                provider={p}
+                account={costs?.accounts?.find((account) => account.provider === p.name)}
+                busy={busy.has(`provider:${p.name}`)}
+                onSwitch={() => (p.enabled ? setDialog({ kind: "provider-off", provider: p }) : void switchProvider(p.name, true))}
+              />
+            ))}
+          </section>
+        )}
 
         <section className="grid gap-3" aria-label="Machines">
           {machines === null ? (
@@ -331,6 +415,9 @@ export function App() {
       {dialog?.kind === "project" && dialog.machine && <ProjectDialog machine={dialog.machine} onClose={close} run={run} />}
       {dialog?.kind === "antigravity" && dialog.machine && <AntigravityDialog machine={dialog.machine} onClose={close} />}
       {dialog?.kind === "delete" && dialog.machine && <DeleteDialog machine={dialog.machine} onClose={close} run={run} />}
+      {dialog?.kind === "provider-off" && dialog.provider && (
+        <ProviderOffDialog provider={dialog.provider} onClose={close} onTurnOff={(force) => switchProvider(dialog.provider!.name, false, force)} />
+      )}
       {dialog?.kind === "forget-antigravity" && <ForgetAntigravityDialog onClose={close} />}
       <Toaster position="bottom-center" />
     </div>

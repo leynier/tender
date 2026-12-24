@@ -228,7 +228,7 @@ export class Monitor {
   private async schedule() {
     const now = Date.now();
     for (const row of this.machines.list()) {
-      if (row.state !== "sleeping") continue;
+      if (row.state !== "sleeping" || this.machines.wakeRefusal(row)) continue;
       // Work that came due after the machine went to sleep; what came due while it ran had its chance.
       if (row.nextDueAt !== null && row.lastSleepAt !== null && row.nextDueAt > row.lastSleepAt && row.nextDueAt - WAKE_AHEAD_MS <= now) {
         void this.machines.wake(row.id, "scheduled work").catch(() => {});

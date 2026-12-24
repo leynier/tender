@@ -33,6 +33,10 @@ const BACKGROUND_PROBES = [
   "vcs.refreshStatus",
   "assets.createUrl",
   "filesystem.getMetadata",
+  // Read from every environment at once by the usage page and by a search: one of those must not
+  // wake the whole fleet. T3 Code shows the other environments' answers and says which one is missing.
+  "server.getUsageSummary",
+  "orchestration.searchThreads",
 ];
 
 /** A background probe in the shape T3 Code sends on its own; in any other a person asked. */
@@ -88,7 +92,6 @@ const isDeviceListAction = (tag: string, payload: Payload) =>
 const RECORDED_UNARY = new Set([
   "server.getConfig",
   "server.getHostResources",
-  "server.getUsageSummary",
   "server.listAcpRegistryProviders",
   "peerLinks.list",
   "peerLinks.names",
@@ -154,6 +157,8 @@ const SIDE_INFO = [
   "pullRequests.summary",
   "pullRequests.checks",
   "orchestration.getThreadLinkMetadata",
+  // The app copies its telemetry level to every computer as it connects: it can wait.
+  "server.setTelemetryTier",
 ];
 
 export function isSideInfo(tag: string, payload: Payload): boolean {

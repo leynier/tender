@@ -22,6 +22,8 @@ export interface Candidate {
   working: number;
   hasProject: boolean;
   overBudget: boolean;
+  /** Its provider is turned off. */
+  off?: boolean;
 }
 
 export type Choice =
@@ -45,6 +47,7 @@ export function choose(
     (c) =>
       USABLE.has(c.row.state) &&
       !c.overBudget &&
+      !c.off &&
       (!opts.provider || c.row.provider === opts.provider) &&
       SIZE_ORDER.indexOf(c.row.size as MachineSize) >= minSize,
   );
@@ -124,6 +127,9 @@ export class Placement {
     if (provider && !this.machines.providers.has(provider as ProviderName)) {
       throw new HttpError(400, `provider must be one of ${[...this.machines.providers.keys()].join(", ")}`, "bad_provider");
     }
+    if (provider && !this.machines.providerEnabled(provider as ProviderName)) throw new HttpError(409, `${provider} is turned off in tender`, "provider_off");
+    // Fails here, before cloning or creating anything, when every provider is off.
+    this.machines.enabledDefaultProvider();
     const project = opts.project ? await this.hub.findProject(opts.project) : null;
     const why = opts.reason?.trim() || "an agent's work";
     const rows = this.machines.list();
@@ -139,6 +145,7 @@ export class Placement {
         working: status ? status.workingThreads + status.workingSubagents : 0,
         hasProject: withProject.has(row.id),
         overBudget: this.costs.overBudget(row) !== null,
+        off: !this.machines.providerEnabled(row.provider),
       };
     });
     const choice = choose(candidates, {

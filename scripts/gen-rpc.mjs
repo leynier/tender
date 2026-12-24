@@ -12,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), "tender-gen-"));
 const entry = join(dir, "entry.ts");
 writeFileSync(
   entry,
-  `import { WsRpcGroup } from "@t3tools/contracts";
+  `import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import { RPC_REQUIRED_SCOPES } from ${JSON.stringify(join(t3, "apps/server/src/auth/RpcAuthorization.ts"))};
 import { isStreamSchema } from "effect/rpc/RpcSchema";
 export const methods = [...WsRpcGroup.requests.values()].map((rpc) => ({

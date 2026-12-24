@@ -3,7 +3,7 @@ import { choose, type Candidate } from "../src/daemon/placement.ts";
 
 const m = (
   name: string,
-  patch: { provider?: "boat" | "instabox"; size?: string; state?: string; working?: number; hasProject?: boolean; overBudget?: boolean } = {},
+  patch: { provider?: "boat" | "instabox"; size?: string; state?: string; working?: number; hasProject?: boolean; overBudget?: boolean; off?: boolean } = {},
 ): Candidate => ({
   row: {
     id: name,
@@ -15,11 +15,17 @@ const m = (
   working: patch.working ?? 0,
   hasProject: patch.hasProject ?? false,
   overBudget: patch.overBudget ?? false,
+  off: patch.off ?? false,
 });
 
 const opts = { size: "default" as const, maxMachines: 3, wantsProject: false };
 
 describe("placement", () => {
+  it("never picks a machine whose provider is turned off", () => {
+    expect(choose([m("a", { off: true, hasProject: true }), m("b", { state: "sleeping" })], opts)).toMatchObject({ kind: "use", id: "b" });
+    expect(choose([m("a", { off: true })], { ...opts, maxMachines: 1 })).toMatchObject({ kind: "full", id: null });
+  });
+
   it("creates the first machine", () => {
     expect(choose([], opts).kind).toBe("create");
   });

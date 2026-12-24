@@ -103,6 +103,7 @@ router.add(
     t3: T3_VERSION,
     machines: machines.list().length,
     providers: [...machines.providers.keys()],
+    providersOff: [...machines.providers.keys()].filter((name) => !machines.providerEnabled(name)),
     defaultProvider: machines.defaultProvider,
     antigravitySignInKept: machines.hasAntigravitySignIn(),
     uptimeSecs: Math.floor((Date.now() - startedAt) / 1000),

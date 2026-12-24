@@ -19,6 +19,8 @@ export function dueForRefresh(rows: MachineRow[], now: number, afterMs: number):
 
 interface Wakeable {
   list(): MachineRow[];
+  /** Why a machine cannot be woken now (boat is turned off), or null. */
+  wakeRefusal(row: MachineRow): string | null;
   wake(idOrName: string, reason: string): Promise<MachineRow>;
 }
 
@@ -44,6 +46,7 @@ export class DiskKeeper {
     const woken: string[] = [];
     try {
       for (const row of dueForRefresh(this.machines.list(), now, this.afterMs)) {
+        if (this.machines.wakeRefusal(row)) continue;
         try {
           await this.machines.wake(row.id, REFRESH_REASON);
           woken.push(row.name);

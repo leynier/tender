@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, machinePath } from "@/lib/api";
-import { SIZES, type Machine, type Pairing } from "@/lib/types";
+import { SIZES, type Machine, type Pairing, type Provider } from "@/lib/types";
 
 export type DialogKind =
   | "create"
@@ -20,12 +20,14 @@ export type DialogKind =
   | "project"
   | "antigravity"
   | "delete"
-  | "forget-antigravity";
+  | "forget-antigravity"
+  | "provider-off";
 
 export interface DialogState {
   kind: DialogKind;
   machine?: Machine;
   pairing?: Pairing;
+  provider?: Provider;
 }
 
 function ChoiceSelect({
@@ -155,6 +157,44 @@ function CopyField({ value }: { value: string }) {
         <Copy />
       </Button>
     </div>
+  );
+}
+
+export function ProviderOffDialog({
+  provider,
+  onClose,
+  onTurnOff,
+}: {
+  provider: Provider;
+  onClose: () => void;
+  onTurnOff: (force: boolean) => Promise<void>;
+}) {
+  const [when, setWhen] = useState("finish");
+  return (
+    <FormDialog
+      title={`Turn ${provider.name} off?`}
+      description={`Nothing creates or wakes its machines until you turn it on again. Their disks and chats stay.${
+        provider.name === "boat" ? " boat may delete a machine's disk after 14 days asleep." : ""
+      }`}
+      submitLabel={`Turn ${provider.name} off`}
+      destructive
+      onClose={onClose}
+      submit={() => onTurnOff(when === "now")}
+    >
+      {provider.awake > 0 && (
+        <Field label={`${provider.awake === 1 ? "1 machine is" : `${provider.awake} machines are`} awake`} htmlFor="provider-off-when">
+          <ChoiceSelect
+            id="provider-off-when"
+            value={when}
+            onValueChange={setWhen}
+            options={[
+              { value: "finish", label: "Let working agents finish, then sleep" },
+              { value: "now", label: "Stop them all now, agents included" },
+            ]}
+          />
+        </Field>
+      )}
+    </FormDialog>
   );
 }
 
