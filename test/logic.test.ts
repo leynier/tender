@@ -220,7 +220,7 @@ describe("the watchdog's CPU load", () => {
   it("does not count the cloud's own services", () => {
     // Two of four cores busy for 5 s, 1.8 of them loading and saving the disk.
     const before = sample(0, 0, 0, { "ascii-lazyfs-1.service": 1_000_000 });
-    const after = sample(1000, 2000, 5000, { "ascii-lazyfs-1.service": 10_000_000, "ascii-new.service": 50_000_000 });
+    const after = sample(1000, 2000, 5000, { "ascii-lazyfs-1.service": 9_000_000, "ascii-capture-1.scope": 1_000_000 });
     expect(coresUsed(before, after, 4)).toBeCloseTo(0.2);
     expect(coresUsed(sample(0, 0, 0, { x: 0 }), sample(0, 2000, 5000, { x: 9e9 }), 4)).toBe(0);
   });
@@ -233,7 +233,7 @@ describe("the watchdog's CPU load", () => {
   });
 
   it("knows boat's services from the user's", () => {
-    expect(["ascii-agent.service", "ascii-lazyfs-1798.service", "ariana-fswatch.service"].every(isCloudService)).toBe(true);
-    expect(["docker.service", "containerd.service", "ascii-cmd-1.scope"].some(isCloudService)).toBe(false);
+    expect(["ascii-agent.service", "ascii-lazyfs-1798.service", "ariana-fswatch.service", "ascii-capture-fcb5cdaf8d6b.scope"].every(isCloudService)).toBe(true);
+    expect(["docker.service", "containerd.service", "docker-1.scope"].some(isCloudService)).toBe(false);
   });
 });

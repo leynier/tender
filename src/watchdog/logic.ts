@@ -20,8 +20,11 @@ export interface CpuSample {
   atMs: number;
 }
 
-/** The cloud's own services on a boat machine: disk loading, snapshots, file watching. */
-export const isCloudService = (unit: string) => /^(ascii|ariana)-.*\.service$/.test(unit);
+/**
+ * The cloud's own units in a boat machine's system slice: disk loading, file watching, and a scope
+ * for each disk snapshot (`ascii-capture-<id>.scope`), minutes after a wake.
+ */
+export const isCloudService = (unit: string) => /^(ascii|ariana)-.*\.(service|scope)$/.test(unit);
 
 /** The ticks of /proc/stat's first line. */
 export function cpuTicks(stat: string): { busy: number; stolen: number; total: number } {
@@ -41,7 +44,10 @@ export function coresUsed(before: CpuSample, after: CpuSample, cpus: number): nu
   const elapsedMs = after.atMs - before.atMs;
   if (total <= 0 || elapsedMs <= 0) return 0;
   let cloudUs = 0;
-  for (const [unit, usage] of Object.entries(after.services)) cloudUs += Math.max(0, usage - (before.services[unit] ?? usage));
+  for (const [unit, usage] of Object.entries(after.services)) {
+    // A unit missing before started in between: all its time is from this window.
+    cloudUs += Math.max(0, usage - (before.services[unit] ?? 0));
+  }
   const busy = after.busy - before.busy;
   const wanted = busy + after.stolen - before.stolen;
   if (wanted <= 0) return 0;
