@@ -16,6 +16,22 @@ import { errorMessage, log } from "../shared/log.ts";
 export const AGENTS_PER_SIZE: Record<MachineSize, number> = { small: 1, default: 2, large: 4, xlarge: 8 };
 const SIZE_ORDER: MachineSize[] = ["small", "default", "large", "xlarge"];
 
+/** How long a machine handed out counts as having one more agent, until the watchdog reports it. */
+export const RESERVED_MS = 5 * 60_000;
+
+export interface Reservation {
+  machine: string;
+  at: number;
+  /** Agents already working there when it was handed out. */
+  before: number;
+}
+
+/** Agents on a machine now, counting the work just sent there that has not started yet. */
+export function withReserved(machine: string, working: number, reservations: Reservation[], now: number): number {
+  const live = reservations.filter((r) => r.machine === machine && now - r.at < RESERVED_MS);
+  return live.length === 0 ? working : Math.max(working, live[0]!.before + live.length);
+}
+
 export interface Candidate {
   row: Pick<MachineRow, "id" | "name" | "provider" | "size" | "state">;
   /** Agents working on it now (0 while it sleeps). */
@@ -35,7 +51,8 @@ const USABLE = new Set(["running", "sleeping", "draining", "waking"]);
 
 /**
  * The placement rule, without I/O. Among machines at least `size`, with room and within budget:
- * one that has the project first, then an awake one (no wake to wait for), then the least busy.
+ * one that has the project first, then one with no agent on it (two builds at once run a default
+ * machine out of memory), then an awake one (no wake to wait for), then the least busy.
  * None: create one if below `maxMachines`, else hand back the least busy machine to queue on.
  */
 export function choose(
@@ -53,7 +70,7 @@ export function choose(
   );
   const room = (c: Candidate) => AGENTS_PER_SIZE[c.row.size as MachineSize] - c.working;
   const withRoom = fits.filter((c) => room(c) > 0);
-  const rank = (c: Candidate) => [opts.wantsProject && c.hasProject ? 0 : 1, c.row.state === "sleeping" ? 1 : 0, -room(c), c.working] as const;
+  const rank = (c: Candidate) => [opts.wantsProject && c.hasProject ? 0 : 1, c.working === 0 ? 0 : 1, c.row.state === "sleeping" ? 1 : 0, -room(c), c.working] as const;
   const byRank = (a: Candidate, b: Candidate) => {
     const ra = rank(a);
     const rb = rank(b);
@@ -105,6 +122,7 @@ export class Placement {
   private readonly maxMachines: number;
   /** One placement at a time, so two agents asking together do not both create a machine. */
   private tail: Promise<unknown> = Promise.resolve();
+  private reservations: Reservation[] = [];
 
   constructor(machines: Machines, monitor: Monitor, hub: Hub, costs: Costs, maxMachines: number) {
     this.machines = machines;
@@ -138,11 +156,13 @@ export class Placement {
         ? (this.machines.store.db.prepare("SELECT machine_id AS id FROM machine_projects WHERE hub_project = ?").all(project.id) as { id: string }[]).map((r) => r.id)
         : [],
     );
+    const now = Date.now();
+    this.reservations = this.reservations.filter((r) => now - r.at < RESERVED_MS);
     const candidates: Candidate[] = rows.map((row) => {
       const status = row.state === "running" || row.state === "draining" ? this.monitor.status(row.id) : null;
       return {
         row,
-        working: status ? status.workingThreads + status.workingSubagents : 0,
+        working: withReserved(row.id, status ? status.workingThreads + status.workingSubagents : 0, this.reservations, now),
         hasProject: withProject.has(row.id),
         overBudget: this.costs.overBudget(row) !== null,
         off: !this.machines.providerEnabled(row.provider),
@@ -183,6 +203,10 @@ export class Placement {
         .get(row.id, project.id) as { projectId: string } | undefined;
       projectId = known?.projectId ?? (await this.hub.addProject(row.id, project.id)).projectId;
     }
+
+    // From now on, not from the choice: the wake and the clone above can take minutes.
+    const live = this.monitor.status(row.id);
+    this.reservations.push({ machine: row.id, at: Date.now(), before: live ? live.workingThreads + live.workingSubagents : 0 });
 
     const env = row.environmentId;
     return {

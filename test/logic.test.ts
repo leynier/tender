@@ -6,8 +6,8 @@ import { REVIEWED_RPCS } from "../src/policies/reviewed.ts";
 import { expired, flagsFromPayload, flagsFromQuery, flagsKey, flagsQuery, plan } from "../src/daemon/proxy/threads.ts";
 import { recordConfigEvent, refreshServerTime, sanitizeServerConfig } from "../src/daemon/proxy/cache.ts";
 import { withCodexProvider } from "../src/watchdog/codex.ts";
-import { classifyThreads, waitsOnPerson, type ShellThread } from "../src/watchdog/logic.ts";
-import { cloneDestination, cloneDirectoryName, copiedByDefault, httpsCloneUrl, subdirectory, cloneable } from "../src/daemon/hub.ts";
+import { classifyThreads, coresUsed, cpuTicks, isCloudService, waitsOnPerson, type ShellThread } from "../src/watchdog/logic.ts";
+import { cloneDestination, cloneDirectoryName, copiedByDefault, httpsCloneUrl, matchProject, subdirectory, cloneable, type HubProject } from "../src/daemon/hub.ts";
 
 describe("frame parts", () => {
   it("joins parts and passes whole frames through", () => {
@@ -187,5 +187,46 @@ describe("hub projects", () => {
       ],
     };
     expect(cloneable(shell).map((p) => p.id)).toEqual(["2", "1"]);
+  });
+});
+
+describe("matchProject", () => {
+  const project = (id: string, name: string, repository: string): HubProject => ({ id, name, path: `/p/${id}`, repository, remoteUrl: "", subdirectory: "" });
+  const projects = [project("1", "educup-os", "github.com/educup/educup-os"), project("2", "os", "github.com/other/os")];
+
+  it("takes an id, a name, a full repository or owner/repo", () => {
+    for (const ref of ["1", "educup-os", "github.com/educup/educup-os", "educup/educup-os", "Educup/Educup-OS", "educup/educup-os.git"]) {
+      expect(matchProject(projects, ref)?.id).toBe("1");
+    }
+  });
+
+  it("does not match part of a name", () => {
+    expect(matchProject(projects, "up-os")).toBeUndefined();
+    expect(matchProject(projects, "cup/educup-os")).toBeUndefined();
+  });
+});
+
+describe("the watchdog's CPU load", () => {
+  const sample = (busy: number, total: number, atMs: number, services: Record<string, number> = {}) => ({ busy, total, atMs, services });
+
+  it("leaves out idle time, disk waits and other machines' work", () => {
+    expect(cpuTicks("cpu  10 1 9 70 5 1 4 100 3 3\ncpu0 1")).toEqual({ busy: 25, total: 200 });
+  });
+
+  it("counts the machine's own work in cores", () => {
+    expect(coresUsed(sample(0, 0, 0), sample(500, 2000, 5000), 4)).toBeCloseTo(1);
+  });
+
+  it("does not count the cloud's own services", () => {
+    // Two of four cores busy for 5 s, 1.8 of them loading and saving the disk.
+    const before = sample(0, 0, 0, { "ascii-lazyfs-1.service": 1_000_000 });
+    const after = sample(1000, 2000, 5000, { "ascii-lazyfs-1.service": 10_000_000, "ascii-new.service": 50_000_000 });
+    expect(coresUsed(before, after, 4)).toBeCloseTo(0.2);
+    expect(coresUsed(sample(0, 0, 0, { x: 0 }), sample(0, 2000, 5000, { x: 9e9 }), 4)).toBe(0);
+  });
+
+  it("knows boat's services from the user's", () => {
+    expect(["ascii-agent.service", "ascii-lazyfs-1798.service", "ariana-fswatch.service"].every(isCloudService)).toBe(true);
+    expect(["docker.service", "containerd.service", "ascii-cmd-1.scope"].some(isCloudService)).toBe(false);
   });
 });

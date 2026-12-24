@@ -406,6 +406,8 @@ export class Machines extends EventEmitter<MachineEvents> {
       ANTIGRAVITY_TOKEN_B64: Buffer.from(this.store.get(ANTIGRAVITY_KEY) ?? "").toString("base64"),
       OPENCODE_AUTH_B64: Buffer.from(readSecret(this.config, "opencode-auth") ?? "").toString("base64"),
       WATCHDOG_B64: Buffer.from(this.assets.watchdogBundle).toString("base64"),
+      GIT_NAME: this.config.gitName,
+      GIT_EMAIL: this.config.gitEmail,
       MACHINE_CONFIG_B64: "",
       MACHINE_CONFIG_HASH: "",
     };

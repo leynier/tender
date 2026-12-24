@@ -260,7 +260,7 @@ async function main() {
       return print(await call("DELETE", `/machines/${m(a)}/clients/${encodeURIComponent(need(b, "client"))}`));
     case "add-project": {
       const out = await call("POST", `/machines/${m(a)}/projects`, { project: need(b, "project") });
-      return values.json ? print(out) : console.log(`Cloning ${out.project} on ${a}: follow it in T3 Code.`);
+      return values.json ? print(out) : console.log(out.existing ? `${a} already has ${out.project}.` : `Cloned ${out.project} on ${a}.`);
     }
     case "projects": {
       const { projects } = await call("GET", "/hub/projects");
