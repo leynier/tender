@@ -82,9 +82,23 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "list_machines",
-      description: "List tender machines on their cloud providers with their state (running, sleeping, ...), size, provider and what their watchdog reports.",
+      description: "List tender machines on their cloud providers with their state (running, sleeping, ...), size, provider and what their watchdog reports. providerEnabled false: its provider is turned off and nothing can wake it.",
       inputSchema: { type: "object", properties: {} },
       run: () => machines.list().map((row) => machines.view(row, monitor.status(row.id))),
+    },
+    {
+      name: "set_provider",
+      description:
+        "Turn a cloud provider on or off for all of tender, only when the user asks for it. Off, nothing creates or wakes its machines and the awake ones go to sleep: idle ones now, one with an agent at work when it finishes. force stops those too, and their agents' work with them.",
+      inputSchema: {
+        type: "object",
+        properties: { provider: { type: "string", enum: ["boat", "instabox"] }, enabled: { type: "boolean" }, force: { type: "boolean" } },
+        required: ["provider", "enabled"],
+      },
+      run: ({ provider, enabled, force }) => {
+        if (typeof enabled !== "boolean") throw new HttpError(400, "enabled must be true or false", "bad_enabled");
+        return machines.setProviderEnabled(provider, enabled, { force: force === true });
+      },
     },
     {
       name: "create_machine",

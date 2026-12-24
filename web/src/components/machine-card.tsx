@@ -21,7 +21,7 @@ import type { DialogKind, Runner } from "./dialogs";
 /** What the machine is doing, in words, and how its light shows it. */
 function activity(m: Machine): { text: string; tone: "awake" | "busy" | "asleep" | "error" } {
   if (m.state === "error") return { text: m.lastError ? `Error: ${m.lastError}` : "Error", tone: "error" };
-  if (m.state === "sleeping") return { text: "Asleep", tone: "asleep" };
+  if (m.state === "sleeping") return { text: m.providerEnabled ? "Asleep" : `Asleep: ${m.provider} is turned off`, tone: "asleep" };
   if (m.state === "creating") return { text: "Creating…", tone: "busy" };
   if (m.state !== "running") return { text: m.state[0]!.toUpperCase() + m.state.slice(1), tone: "busy" };
   const w = m.watchdog;
@@ -240,7 +240,7 @@ export function MachineCard(props: {
               <QrCode /> Pair
             </Button>
             {asleep ? (
-              <Button variant="outline" size="sm" disabled={locked} onClick={() => run(m, "Wake", () => api("POST", machinePath(m.name, "/wake")), `${m.name} is awake`)}>
+              <Button variant="outline" size="sm" disabled={locked || !m.providerEnabled} onClick={() => run(m, "Wake", () => api("POST", machinePath(m.name, "/wake")), `${m.name} is awake`)}>
                 <Sun /> Wake
               </Button>
             ) : (
@@ -248,7 +248,7 @@ export function MachineCard(props: {
                 <Moon /> Sleep
               </Button>
             )}
-            <Button variant="outline" size="sm" disabled={locked} onClick={() => open("keep", m)}>
+            <Button variant="outline" size="sm" disabled={locked || !m.providerEnabled} onClick={() => open("keep", m)}>
               <Timer /> Keep awake
             </Button>
             <DropdownMenu>

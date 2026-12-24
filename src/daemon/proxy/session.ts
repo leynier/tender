@@ -7,7 +7,7 @@
 import WebSocket from "ws";
 import * as classify from "../../policies/classify.ts";
 import { REVIEWED_RPCS } from "../../policies/reviewed.ts";
-import { refreshServerTime, requestKey, sanitizeServerConfig } from "./cache.ts";
+import { BASE_CONFIG_KEY, refreshServerTime, requestKey, sanitizeServerConfig } from "./cache.ts";
 import { joinFrame } from "./frames.ts";
 import { parseMessages, type MachineRuntime, type Power } from "./runtime.ts";
 import { flagsFromPayload } from "./threads.ts";
@@ -19,6 +19,7 @@ type Phase = "settling" | "asleep" | "waking" | "connecting" | "live" | "closed"
 /** A safety net only: calls in flight, including long operations, finish first. */
 const CLOSE_AFTER_WAKE_MS = 10 * 60_000;
 const MAX_CONNECT_ATTEMPTS = 3;
+const RETRY_CONNECT_MS = 1000;
 /** "Service restart": T3 Code reconnects at once. */
 const CLOSE_RECONNECT = 1012;
 const UPSTREAM_PING_MS = 20_000;
@@ -229,7 +230,9 @@ export class Session {
       return [value === undefined ? exitDie(id, "machine is asleep") : exitSuccess(id, value)];
     }
     if (classify.isConnectionStream(tag)) {
-      const items = cache.stream(key);
+      // The config's payload names the app's build, so an updated app asks in a way nobody recorded:
+      // it gets the plain config, which T3 itself sends to an app whose build it does not match.
+      const items = cache.stream(key) ?? (tag === "subscribeServerConfig" ? cache.stream(BASE_CONFIG_KEY) : null);
       if (!items) return null;
       if (tag === "subscribeServerConfig") items.forEach(refreshServerTime);
       open();
@@ -280,6 +283,9 @@ export class Session {
         if (typeof kind !== "string") return null;
         const wakes = classify.WAKING_COMMANDS.includes(kind);
         if (!wakes && !classify.DEFERRABLE_COMMANDS.includes(kind)) return null;
+        // Accepting a message nothing will deliver would look sent.
+        const refusal = wakes ? this.m.wakeRefusal() : null;
+        if (refusal) return [exitDie(id, refusal)];
         cache.data.deferredCommands.push(payload);
         cache.bumpEpoch();
         cache.flush();
@@ -351,16 +357,21 @@ export class Session {
     });
   }
 
-  /** Connecting failed: counted, then the machine's state decides. */
+  /**
+   * Connecting failed: counted, then the machine's state decides. A machine on its way to sleep stops
+   * answering before tender records it asleep, so its provider is asked. A connection never wakes it:
+   * apps reconnect on their own, and waking here undid every sleep seconds later.
+   */
   private unreached() {
     this.connectAttempts++;
     if (this.connectAttempts >= MAX_CONNECT_ATTEMPTS) return this.finish("machine unreachable");
     this.phase = "settling";
-    const power = this.m.power();
-    // Not ready yet, or the provider moved its address: a wake sorts out both, and returns at once if neither.
-    if (power === "running") return this.wake("a T3 Code connection");
-    if (power === "unknown") return this.finish("machine unreachable");
-    setTimeout(() => this.phase === "settling" && this.settle(), 1000);
+    void (async () => {
+      const power = await this.m.confirmPower();
+      if (this.phase !== "settling") return;
+      if (power === "unknown") return this.finish("machine unreachable");
+      setTimeout(() => this.phase === "settling" && this.settle(), RETRY_CONNECT_MS);
+    })().catch((e) => this.fail(e));
   }
 
   /** The machine sleeps: what was held meanwhile is handled like any request to it. */

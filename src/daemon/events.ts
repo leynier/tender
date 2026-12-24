@@ -1,4 +1,4 @@
-// Live updates for the web panel over Server-Sent Events: the machine list whenever it changes
+// Live updates for the web panel over Server-Sent Events: the machine list and the providers whenever they change
 // (state, watchdog activity, links) and each new cost report. Clients get a snapshot first.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -29,7 +29,7 @@ export class Events {
   }
 
   private snapshot() {
-    return JSON.stringify({ machines: this.machines.list().map((row) => this.machines.view(row, this.monitor.status(row.id))) });
+    return JSON.stringify({ providers: this.machines.providerViews(), machines: this.machines.list().map((row) => this.machines.view(row, this.monitor.status(row.id))) });
   }
 
   /** Sends the machine list to every client when it differs from the last one sent. */

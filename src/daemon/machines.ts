@@ -7,6 +7,7 @@ import type { MachineRow, MachineState, Store } from "./store.ts";
 import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogclient.ts";
 import { HttpError, randomToken } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
+import { isOlderT3 } from "../shared/version.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import {
   MACHINE_SIZES,
@@ -64,6 +65,8 @@ export interface MachineView {
   /** Why it last woke (`tender wakes` has the whole log). */
   lastWakeReason: string | null;
   dailyBudget: number | null;
+  /** False while its provider is turned off: nothing wakes it. */
+  providerEnabled: boolean;
   proxyUrl: string;
   /** The T3 servers it is linked into, with each link's expiry. */
   links: { target: string; url: string; expiresAt: string }[];
@@ -142,6 +145,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       lastWakeReason:
         (this.store.db.prepare("SELECT reason FROM wakes WHERE machine_id = ? ORDER BY at DESC LIMIT 1").get(row.id) as { reason: string } | undefined)?.reason ?? null,
       dailyBudget: row.dailyBudget,
+      providerEnabled: this.providerEnabled(row.provider),
       proxyUrl: `http://${this.config.publicHost}:${row.port}`,
       links: (
         this.store.db.prepare("SELECT target, url, expires_at AS expiresAt FROM links WHERE machine_id = ? ORDER BY target").all(row.id) as {
@@ -183,8 +187,77 @@ export class Machines extends EventEmitter<MachineEvents> {
     throw new HttpError(409, "every proxy port is in use; widen TENDER_PROXY_PORTS", "no_ports");
   }
 
+  providerEnabled(name: ProviderName): boolean {
+    return !this.disabledProviders().includes(name);
+  }
+
+  /** Each configured provider, with whether it is on and how many of its machines are awake. */
+  providerViews(): ProviderView[] {
+    const rows = this.list();
+    return [...this.providers.keys()].map((name) => {
+      const own = rows.filter((r) => r.provider === name);
+      return { name, enabled: this.providerEnabled(name), machines: own.length, awake: own.filter((r) => r.state !== "sleeping").length };
+    });
+  }
+
+  private disabledProviders(): string[] {
+    return JSON.parse(this.store.get(DISABLED_PROVIDERS_KEY) ?? "[]") as string[];
+  }
+
+  /** The provider for a machine when none is named: the default one, or another while that is off. */
+  enabledDefaultProvider(): ProviderName {
+    if (this.providerEnabled(this.defaultProvider)) return this.defaultProvider;
+    const other = [...this.providers.keys()].find((name) => this.providerEnabled(name));
+    if (!other) throw new HttpError(409, "every provider is turned off in tender", "provider_off");
+    return other;
+  }
+
+  /** Why nothing may start a machine of this provider, or null. */
+  private offReason(name: ProviderName): string | null {
+    return this.providerEnabled(name) ? null : `${name} is turned off in tender; turn it on in the panel or with: tender provider ${name} on`;
+  }
+
+  /** Why `row` cannot be woken now, or null. */
+  wakeRefusal(row: MachineRow): string | null {
+    return this.offReason(row.provider);
+  }
+
+  /**
+   * Turns a provider on or off. Off, nothing creates or wakes its machines, and the awake ones go to
+   * sleep: idle ones now, one with an agent at work when it finishes, or all at once with `force`.
+   */
+  async setProviderEnabled(name: string, enabled: boolean, opts: { force?: boolean } = {}): Promise<ProviderSwitch> {
+    if (!isProviderName(name) || !this.providers.has(name)) {
+      throw new HttpError(400, `provider must be one of ${[...this.providers.keys()].join(", ")}`, "bad_provider");
+    }
+    const disabled = this.disabledProviders().filter((p) => p !== name);
+    this.store.set(DISABLED_PROVIDERS_KEY, JSON.stringify(enabled ? disabled : [...disabled, name]));
+    log("provider.switched", { provider: name, enabled, force: opts.force === true });
+    const result: ProviderSwitch = { provider: name, enabled, sleeping: [], working: [], failed: [] };
+    const rows = this.list().filter((r) => r.provider === name);
+    if (!enabled) {
+      await Promise.all(
+        rows
+          .filter((r) => r.state !== "sleeping" && r.state !== "creating" && r.state !== "deleting")
+          .map(async (row) => {
+            try {
+              // A keep-awake hold would keep it running for as long as it lasts.
+              if (!opts.force) await this.watchdog(row)?.keepAwake(0);
+              await this.sleep(row.id, { force: opts.force === true });
+              result.sleeping.push(row.name);
+            } catch (error) {
+              if (error instanceof HttpError && error.code === "busy") result.working.push(row.name);
+              else result.failed.push({ machine: row.name, error: errorMessage(error) });
+            }
+          }),
+      );
+    }
+    for (const row of rows) this.emit("changed", this.get(row.id));
+    return result;
+  }
+
   /** Creates a sandbox, provisions T3 and the watchdog, and exposes both. About a minute. */
-  async create(name: string, size: string = this.config.defaultSize, providerName: string = this.defaultProvider): Promise<MachineRow> {
+  async create(name: string, size: string = this.config.defaultSize, providerName: string = this.enabledDefaultProvider()): Promise<MachineRow> {
     if (!NAME_PATTERN.test(name)) throw new HttpError(400, "name: lowercase letters, digits and dashes, starting with a letter, up to 30", "bad_name");
     if (RESERVED_NAMES.has(name)) throw new HttpError(400, `${name} is taken by tender itself (its web panel)`, "bad_name");
     if (!isMachineSize(size)) throw new HttpError(400, `size must be one of ${MACHINE_SIZES.join(", ")}`, "bad_size");
@@ -192,6 +265,8 @@ export class Machines extends EventEmitter<MachineEvents> {
       throw new HttpError(400, `provider must be one of ${[...this.providers.keys()].join(", ")}`, "bad_provider");
     }
     const provider = this.providers.get(providerName)!;
+    const off = this.offReason(providerName);
+    if (off) throw new HttpError(409, off, "provider_off");
     if (this.store.machine(name)) throw new HttpError(409, `a machine named ${name} exists`, "name_taken");
     const id = `m${randomBytes(5).toString("hex")}`;
     const row: MachineRow = {
@@ -346,7 +421,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       try {
         const result = await provider.exec(row.sandboxId, script, { timeoutSecs: 600 });
         if (!result.success || result.exitCode !== 0) {
-          throw new HttpError(502, `provisioning failed (exit ${result.exitCode}): ${tail(result.stderr || result.stdout)}`, "provision_failed");
+          throw new HttpError(502, `provisioning failed (exit ${result.exitCode}): ${failureText(result.stderr || result.stdout)}`, "provision_failed");
         }
         const line = result.stdout.trim().split("\n").pop() ?? "";
         const parsed = JSON.parse(line) as { environmentId: string; t3Version: string; upstreamToken?: string };
@@ -369,6 +444,9 @@ export class Machines extends EventEmitter<MachineEvents> {
     const row = this.get(idOrName);
     const pending = this.waking.get(row.id);
     if (pending) return pending;
+    // A machine still running (an agent finishing its work) can be used; one asleep stays asleep.
+    const off = row.state === "running" ? null : this.offReason(row.provider);
+    if (off) return Promise.reject(new HttpError(409, off, "provider_off"));
     const started = Date.now();
     const wakeId = Number(
       this.store.db.prepare("INSERT INTO wakes (machine_id, at, reason) VALUES (?, ?, ?)").run(row.id, started, reason).lastInsertRowid,
@@ -407,15 +485,12 @@ export class Machines extends EventEmitter<MachineEvents> {
     const provider = this.providerFor(row);
     let sandbox = await provider.get(row.sandboxId);
     if (isSandboxRunning(sandbox) && !size && row.state === "running") return row;
-    if (sandbox.state === "stopping") {
-      // A stop in flight finishes first; providers refuse a resume meanwhile.
-      const deadline = Date.now() + 3 * 60_000;
-      while (sandbox.state === "stopping" && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-        sandbox = await provider.get(row.sandboxId);
-      }
-    }
+    // A stop in flight finishes first; providers refuse a resume meanwhile.
+    sandbox = await this.waitStopped(provider, sandbox);
     const sandboxId = row.sandboxId;
+    // Turned off while this wake waited its turn.
+    const off = isSandboxRunning(sandbox) ? null : this.offReason(row.provider);
+    if (off) throw new HttpError(409, off, "provider_off");
     row = this.update(id, { state: "waking" });
     if (!isSandboxRunning(sandbox)) {
       await provider.resume(sandboxId, size ? { size } : {});
@@ -432,16 +507,40 @@ export class Machines extends EventEmitter<MachineEvents> {
       ...(size ? { size } : {}),
     });
     // A new T3 version or new scripts: re-provision now (T3 restarts only for a new version).
-    if (row.t3Version !== T3_VERSION || row.provisionRevision !== this.revision) {
+    if (isOlderT3(row.t3Version, T3_VERSION) || row.provisionRevision !== this.revision) {
       await this.reprovision(row).catch((e) => log("machine.reprovision_failed", { id, error: errorMessage(e) }));
       row = this.get(id);
     }
     return row;
   }
 
+  /** Waits while a sandbox is stopping, up to 3 minutes. */
+  private async waitStopped(provider: Provider, sandbox: ProviderSandbox): Promise<ProviderSandbox> {
+    const deadline = Date.now() + 3 * 60_000;
+    while (sandbox.state === "stopping" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2000));
+      sandbox = await provider.get(sandbox.id);
+    }
+    return sandbox;
+  }
+
+  /**
+   * A machine tender has as awake does not answer: asks its provider, and records it asleep if it
+   * stopped. A sleep in flight ends first. It never starts the machine.
+   */
+  async confirmPower(id: string): Promise<void> {
+    await this.mutex.run(id, async () => {
+      const row = this.store.machine(id);
+      if (!row?.sandboxId || (row.state !== "running" && row.state !== "draining")) return;
+      const provider = this.providerFor(row);
+      const sandbox = await this.waitStopped(provider, await provider.get(row.sandboxId));
+      this.recordStopped(this.get(id), sandbox);
+    });
+  }
+
   /** Re-applies provisioning on a running machine, upgrading T3 to the pinned version. */
   async reprovision(row: MachineRow): Promise<MachineRow> {
-    const upgrade = row.t3Version !== T3_VERSION;
+    const upgrade = isOlderT3(row.t3Version, T3_VERSION);
     const provisioned = await this.provision(row, this.providerFor(row), { mintUpstream: false, t3Version: T3_VERSION });
     if (upgrade) await this.waitT3(row.upstreamUrl!);
     log("machine.reprovisioned", { id: row.id, t3: provisioned.t3Version, upgrade });
@@ -454,6 +553,8 @@ export class Machines extends EventEmitter<MachineEvents> {
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
       if (opts.force) {
+        // Another caller may have put it to sleep while this one waited.
+        if (this.get(row.id).state === "sleeping") return { status: null, forced: true };
         await this.providerFor(row).sleep(row.sandboxId);
         this.update(row.id, { state: "sleeping", lastSleepAt: Date.now(), captureConfirmed: 0 });
         return { status: null, forced: true };
@@ -497,6 +598,8 @@ export class Machines extends EventEmitter<MachineEvents> {
 
   async keepAwake(idOrName: string, minutes: number | null): Promise<WatchdogStatus> {
     let row = this.get(idOrName);
+    const off = minutes === 0 ? null : this.offReason(row.provider);
+    if (off) throw new HttpError(409, off, "provider_off");
     const refused = minutes === 0 ? null : this.keepAwakeGuard(row);
     if (refused) throw new HttpError(409, `${refused}; raise the budget to keep it awake`, "over_budget");
     if (row.state !== "running") row = await this.wake(row.id, "keep-awake");
@@ -510,6 +613,9 @@ export class Machines extends EventEmitter<MachineEvents> {
     if (!isMachineSize(size)) throw new HttpError(400, `size must be one of ${MACHINE_SIZES.join(", ")}`, "bad_size");
     const row = this.get(idOrName);
     if (row.size === size) return row;
+    // A resize ends with a wake.
+    const off = this.offReason(row.provider);
+    if (off) throw new HttpError(409, off, "provider_off");
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
       const provider = this.providerFor(row);
@@ -539,7 +645,12 @@ export class Machines extends EventEmitter<MachineEvents> {
 
   /** Marks a machine asleep once the provider reports its sandbox stopped or paused. */
   markStopped(row: MachineRow, sandbox: ProviderSandbox) {
-    if (row.state === "sleeping" || row.state === "creating" || row.state === "waking" || this.waking.has(row.id)) return;
+    if (this.waking.has(row.id)) return;
+    this.recordStopped(row, sandbox);
+  }
+
+  private recordStopped(row: MachineRow, sandbox: ProviderSandbox) {
+    if (row.state === "sleeping" || row.state === "creating" || row.state === "waking") return;
     if (!isSandboxStopped(sandbox)) return;
     const stoppedAt = sandbox.stoppedAt ? Date.parse(sandbox.stoppedAt) : Date.now();
     this.update(row.id, { state: "sleeping", lastSleepAt: Number.isFinite(stoppedAt) ? stoppedAt : Date.now() });
@@ -644,6 +755,26 @@ PY`,
   }
 }
 
+export interface ProviderView {
+  name: ProviderName;
+  enabled: boolean;
+  machines: number;
+  awake: number;
+}
+
+/** What turning a provider on or off did to its machines. */
+export interface ProviderSwitch {
+  provider: ProviderName;
+  enabled: boolean;
+  /** Going to sleep now. */
+  sleeping: string[];
+  /** An agent is working there: it sleeps when the agent finishes. */
+  working: string[];
+  failed: { machine: string; error: string }[];
+}
+
+/** JSON list of the providers turned off. */
+const DISABLED_PROVIDERS_KEY = "disabled-providers";
 /** Where the Antigravity CLI keeps its Google sign-in on a machine without a keyring. */
 const ANTIGRAVITY_TOKEN_FILE = "~/.gemini/antigravity-cli/antigravity-oauth-token";
 /** T3 Code's Antigravity instance profile: sha256("antigravity") under userdata. */
@@ -661,4 +792,10 @@ export const provisionAssignments = (vars: Record<string, string>) =>
       key === "MACHINE_CONFIG_B64" ? `${key}=${shellQuote(value)}` : `export ${key}=${shellQuote(value)}`,
     )
     .join("\n");
-const tail = (text: string) => text.trim().split("\n").slice(-8).join("\n").slice(-1500);
+/** The first line that names an error (a stack trace pushes it out of the tail), then the last lines. */
+export const failureText = (text: string) => {
+  const lines = text.trim().split("\n");
+  const last = lines.slice(-8);
+  const cause = lines.slice(0, -8).find((line) => /error/i.test(line));
+  return [...(cause ? [cause.trim().slice(0, 600)] : []), ...last].join("\n").slice(0, 2000);
+};

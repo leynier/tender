@@ -7,7 +7,8 @@ import type { MachineRuntime } from "./runtime.ts";
 import type { MachineRow } from "../store.ts";
 import { flagsQuery, plan, type ThreadFlags } from "./threads.ts";
 import { errorMessage, log } from "../../shared/log.ts";
-import { t3Call } from "../../shared/t3rpc.ts";
+import { t3Call, t3SubscribeUntil } from "../../shared/t3rpc.ts";
+import { BASE_CONFIG_KEY, sanitizeServerConfig } from "./cache.ts";
 
 const CAPTURE_BUDGET_MS = 12_000;
 const PARALLEL = 4;
@@ -21,6 +22,7 @@ export async function captureForSleep(m: MachineRuntime, row: MachineRow, manife
   const headers = { authorization: `Bearer ${upstream.token}`, "x-t3-orchestration-protocol": "2" };
   const timeLeft = () => Math.max(500, deadline - Date.now());
   let shell: unknown;
+  const baseConfig = refreshBaseConfig(m, upstream, timeLeft());
   try {
     const res = await fetch(`${upstream.url}/api/orchestration/shell`, { headers, signal: AbortSignal.timeout(timeLeft()) });
     if (!res.ok) throw new Error(`shell: HTTP ${res.status}`);
@@ -62,11 +64,24 @@ export async function captureForSleep(m: MachineRuntime, row: MachineRow, manife
   await Promise.all(Array.from({ length: PARALLEL }, worker));
   m.threads.sweep(keep);
   await refreshProjectConfigs(m, upstream, timeLeft);
+  await baseConfig;
   m.cache.data.capture = { at: Date.now(), sequence: manifest.sequence, threads: manifest.threads, shell, flags };
   m.cache.prune();
   m.cache.flush();
   log("capture.done", { id: row.id, sequence: manifest.sequence, chats: stored, fetched, wanted: wanted.length, ms: CAPTURE_BUDGET_MS - (deadline - Date.now()) });
   return true;
+}
+
+/** Records the plain server config, so an app of any version connects to the sleeping machine. */
+async function refreshBaseConfig(m: MachineRuntime, upstream: { url: string; token: string }, timeoutMs: number) {
+  try {
+    const snapshot = await t3SubscribeUntil(upstream.url, upstream.token, "subscribeServerConfig", {}, timeoutMs, (item) => (item?.type === "snapshot" ? item : undefined));
+    if (!snapshot) throw new Error("no snapshot in time");
+    sanitizeServerConfig(snapshot.config);
+    m.cache.recordStreamItems("subscribeServerConfig", BASE_CONFIG_KEY, [snapshot], true);
+  } catch (error) {
+    log("capture.config_failed", { id: m.id, error: errorMessage(error) });
+  }
 }
 
 /**

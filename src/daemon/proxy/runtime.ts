@@ -76,6 +76,18 @@ export class MachineRuntime extends EventEmitter<{ power: [Power] }> {
     await this.machines.wake(this.id, why);
   }
 
+  /** Why a request cannot wake this machine now (its provider is turned off), or null. */
+  wakeRefusal(): string | null {
+    const row = this.row();
+    return row ? this.machines.wakeRefusal(row) : null;
+  }
+
+  /** The machine did not answer: records it asleep if its provider says it stopped. Never wakes it. */
+  async confirmPower(): Promise<Power> {
+    await this.machines.confirmPower(this.id);
+    return this.settledPower();
+  }
+
   /** A person's request reached the machine: it stays up, and recorded reads may be stale now. */
   userAction() {
     this.cache.bumpEpoch();

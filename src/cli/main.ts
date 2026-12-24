@@ -24,6 +24,9 @@ Usage: tender <command> [args]
   resize <machine> <size>         small, default, large or xlarge
   wakes <machine> [--costs]       What woke a machine, most recent first; --costs adds each wake's cost
   budget <machine> <dollars|off>  Daily budget: past it, keep-awake holds are dropped
+  provider [boat|instabox] [on|off] [--force]
+                                  Turn a provider off: nothing creates or wakes its machines, and the
+                                  awake ones sleep (--force: also those with an agent at work)
   clients <machine>               Paired T3 Code clients
   revoke <machine> <client>       Revoke a paired client by the id 'clients' shows
   add-project <machine> <project> Copy a project (and its .env files) from the hub T3
@@ -229,6 +232,22 @@ async function main() {
       const dollars = raw === "off" ? null : Number(raw);
       const out = await call("POST", `/machines/${m(a)}/budget`, { dollars });
       return console.log(out.dailyBudget ? `${a}: daily budget $${out.dailyBudget}.` : `${a}: no daily budget.`);
+    }
+    case "provider": {
+      if (!a) {
+        const { providers } = await call("GET", "/providers");
+        if (values.json) return print(providers);
+        table([["PROVIDER", "STATUS", "MACHINES", "AWAKE"], ...providers.map((p: Json) => [p.name, p.enabled ? "on" : "off", String(p.machines), String(p.awake)])]);
+        return;
+      }
+      if (b !== "on" && b !== "off") throw new Error("usage: tender provider <boat|instabox> <on|off> [--force]");
+      const out = await call("POST", `/providers/${encodeURIComponent(a)}`, { enabled: b === "on", force: values.force === true });
+      if (values.json) return print(out);
+      console.log(`${out.provider} is ${out.enabled ? "on" : "off"}.`);
+      if (out.sleeping.length) console.log(`Going to sleep: ${out.sleeping.join(", ")}.`);
+      if (out.working.length) console.log(`An agent is working, asleep when it finishes: ${out.working.join(", ")}. --force stops them now.`);
+      for (const f of out.failed) console.log(`${f.machine}: ${f.error}`);
+      return;
     }
     case "clients": {
       const out = await call("GET", `/machines/${m(a)}/clients`);

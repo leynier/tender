@@ -36,7 +36,16 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     ...panelUrls,
   }));
 
+  router.add("GET", "/providers", () => ({ providers: machines.providerViews() }));
+
+  router.add("POST", "/providers/:name", async ({ params, req }) => {
+    const body = await readJson<{ enabled?: boolean; force?: boolean }>(req);
+    if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be true or false", "bad_enabled");
+    return machines.setProviderEnabled(params.name!, body.enabled, { force: body.force === true });
+  });
+
   router.add("GET", "/machines", () => ({
+    providers: machines.providerViews(),
     machines: machines.list().map((row) => machines.view(row, monitor.status(row.id))),
   }));
 

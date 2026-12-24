@@ -64,6 +64,8 @@ const empty = (): CacheData => ({
 });
 
 export const requestKey = (tag: string, payload: unknown) => `${tag} ${JSON.stringify(payload ?? null)}`;
+/** The server config as T3 sends it to an app that asks for nothing special: right for any app. */
+export const BASE_CONFIG_KEY = requestKey("subscribeServerConfig", {});
 const keyTag = (key: string) => key.split(" ", 1)[0] ?? "";
 
 export class Cache {

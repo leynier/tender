@@ -70,6 +70,18 @@ class FakeMachine extends EventEmitter {
     this.wakes.push(why);
     this.setPower("running");
   }
+  /** What the provider says when asked about a machine that does not answer. */
+  confirmed: Power = "running";
+  confirms = 0;
+  refusal: string | null = null;
+  async confirmPower() {
+    this.confirms++;
+    if (this.confirmed !== this.powerNow) this.setPower(this.confirmed);
+    return this.powerNow;
+  }
+  wakeRefusal() {
+    return this.refusal;
+  }
   userAction() {}
   freshCapture() {
     return this.powerNow === "stopped" ? this.capture : null;
@@ -134,6 +146,66 @@ describe("proxy session", () => {
     await c.next((x) => x._tag === "Pong");
     expect(upstream.seen.some((x) => x._tag === "Ping")).toBe(false);
     expect(m.cache.stream('subscribeServerConfig {}')).not.toBeNull();
+    c.close();
+  });
+
+  it("never wakes a machine that stops answering on its way to sleep", async () => {
+    // Its address refuses connections while tender still has it as running.
+    const m = new FakeMachine(dir, "http://127.0.0.1:1");
+    m.cache.recordStreamItems("subscribeServerConfig", "subscribeServerConfig {}", [{ type: "snapshot", config: {} }], true);
+    m.confirmed = "stopped";
+    const c = await clientPair();
+    new Session(m as unknown as MachineRuntime, c.server, new URLSearchParams(), () => {});
+    c.client.send(request("1", "subscribeServerConfig"));
+    expect((await c.next((x) => x._tag === "Chunk")).values[0].type).toBe("snapshot");
+    expect(m.confirms).toBe(1);
+    expect(m.wakes).toEqual([]);
+    c.close();
+  });
+
+  it("lets the app reconnect, without a wake, when a running machine stays unreachable", async () => {
+    const m = new FakeMachine(dir, "http://127.0.0.1:1");
+    const c = await clientPair();
+    const closed = new Promise<number>((r) => c.client.once("close", r));
+    new Session(m as unknown as MachineRuntime, c.server, new URLSearchParams(), () => {});
+    expect(await closed).toBe(1012);
+    expect(m.wakes).toEqual([]);
+    c.close();
+  });
+
+  it("connects an updated app, and answers fleet-wide reads, without waking the machine", async () => {
+    const m = new FakeMachine(dir, upstream.url);
+    m.cache.recordStreamItems("subscribeServerConfig", "subscribeServerConfig {}", [{ type: "snapshot", config: { settings: { a: 1 } } }], true);
+    m.powerNow = "stopped";
+    const c = await clientPair();
+    new Session(m as unknown as MachineRuntime, c.server, new URLSearchParams(), () => {});
+    c.client.send(request("1", "subscribeServerConfig", { sparseSettings: true, settingsDefaultsDigest: "a build nobody recorded" }));
+    expect((await c.next((x) => x._tag === "Chunk")).values[0].config.settings).toEqual({ a: 1 });
+    c.client.send(request("2", "server.getUsageSummary", { sinceDay: "2026-12-01" }));
+    expect((await c.next((x) => x.requestId === "2")).exit._tag).toBe("Failure");
+    c.client.send(request("3", "orchestration.searchThreads", { query: "x" }));
+    expect((await c.next((x) => x.requestId === "3")).exit._tag).toBe("Failure");
+    // Held for the next wake.
+    c.client.send(request("4", "server.setTelemetryTier", { tier: "off" }));
+    c.client.send(request("5", "server.probe"));
+    await c.next((x) => x.requestId === "5");
+    expect(m.wakes).toEqual([]);
+    m.setPower("running");
+    c.close();
+  });
+
+  it("refuses a message to a machine whose provider is turned off instead of taking it", async () => {
+    const m = new FakeMachine(dir, upstream.url);
+    m.powerNow = "stopped";
+    m.refusal = "instabox is turned off in tender";
+    m.capture = { at: 0, sequence: 5, threads: {}, shell: {}, flags: null };
+    const c = await clientPair();
+    new Session(m as unknown as MachineRuntime, c.server, new URLSearchParams(), () => {});
+    c.client.send(request("1", "orchestration.dispatchCommand", { type: "message.dispatch", commandId: "c1" }));
+    const answer = await c.next((x) => x.requestId === "1");
+    expect(JSON.stringify(answer.exit)).toContain("turned off");
+    expect(m.cache.data.deferredCommands).toEqual([]);
+    expect(m.wakes).toEqual([]);
     c.close();
   });
 

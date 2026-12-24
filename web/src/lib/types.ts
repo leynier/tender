@@ -22,9 +22,25 @@ export interface Machine {
   nextDueAt: string | null;
   lastError: string | null;
   dailyBudget: number | null;
+  providerEnabled: boolean;
   proxyUrl: string;
   links: { target: string; url: string; expiresAt: string }[];
   watchdog?: Watchdog | null;
+}
+
+export interface Provider {
+  name: string;
+  enabled: boolean;
+  machines: number;
+  awake: number;
+}
+
+export interface ProviderSwitch {
+  provider: string;
+  enabled: boolean;
+  sleeping: string[];
+  working: string[];
+  failed: { machine: string; error: string }[];
 }
 
 export interface MachineCost {
