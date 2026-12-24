@@ -207,10 +207,10 @@ describe("matchProject", () => {
 });
 
 describe("the watchdog's CPU load", () => {
-  const sample = (busy: number, total: number, atMs: number, services: Record<string, number> = {}) => ({ busy, total, atMs, services });
+  const sample = (busy: number, total: number, atMs: number, services: Record<string, number> = {}) => ({ busy, total, atMs, services, stolen: 0 });
 
   it("leaves out idle time, disk waits and other machines' work", () => {
-    expect(cpuTicks("cpu  10 1 9 70 5 1 4 100 3 3\ncpu0 1")).toEqual({ busy: 25, total: 200 });
+    expect(cpuTicks("cpu  10 1 9 70 5 1 4 100 3 3\ncpu0 1")).toEqual({ busy: 25, stolen: 100, total: 200 });
   });
 
   it("counts the machine's own work in cores", () => {
@@ -223,6 +223,13 @@ describe("the watchdog's CPU load", () => {
     const after = sample(1000, 2000, 5000, { "ascii-lazyfs-1.service": 10_000_000, "ascii-new.service": 50_000_000 });
     expect(coresUsed(before, after, 4)).toBeCloseTo(0.2);
     expect(coresUsed(sample(0, 0, 0, { x: 0 }), sample(0, 2000, 5000, { x: 9e9 }), 4)).toBe(0);
+  });
+
+  it("splits stolen time between the services and the machine's own work", () => {
+    // Read on an idle machine: 1.96 cores wanted, 1.08 of them stolen, 1.43 for boat's services.
+    const before = { busy: 0, stolen: 0, total: 0, atMs: 0, services: { "ascii-agent.service": 0 } };
+    const after = { busy: 220, stolen: 270, total: 1000, atMs: 1000, services: { "ascii-agent.service": 1_430_000 } };
+    expect(coresUsed(before, after, 4)).toBeCloseTo(0.24, 2);
   });
 
   it("knows boat's services from the user's", () => {
