@@ -182,6 +182,24 @@ elif needs_cli "$agy_bin" "$agy_latest"; then
 fi
 require_cli "Antigravity" "$agy_bin" "$agy_latest"
 
+# Bun: images ship an older one that newer lockfiles and patches break on. Linked ahead of the image's
+# own; T3 needs no restart for it, and a machine without it still works, so a failure only warns.
+bun_bin="$HOME/.bun/bin/bun"
+bun_latest="$(cli_latest "$(latest_text https://registry.npmjs.org/bun/latest | json_field version)")"
+if [ -n "$bun_latest" ] && needs_cli "$bun_bin" "$bun_latest"; then
+  # SHELL=sh: the installer edits no shell profile.
+  curl -fsSL --max-time 30 https://bun.sh/install 2>/dev/null | SHELL=/bin/sh BUN_INSTALL="$HOME/.bun" timeout 180 bash -s "bun-v$bun_latest" >"$dir/bun-install.log" 2>&1 \
+    || echo "Bun $bun_latest was not installed; see $dir/bun-install.log" >&2
+fi
+if [ -x "$bun_bin" ]; then
+  ln -sfn "$bun_bin" "$HOME/.local/bin/bun"
+  ln -sfn "$bun_bin" "$HOME/.local/bin/bunx"
+fi
+
+# Who agents commit as, unless the machine already says.
+[ -z "${GIT_NAME:-}" ] || git config --global user.name >/dev/null || git config --global user.name "$GIT_NAME"
+[ -z "${GIT_EMAIL:-}" ] || git config --global user.email >/dev/null || git config --global user.email "$GIT_EMAIL"
+
 # 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
 settings="$HOME/.t3/userdata/settings.json"
 before="$(cat "$settings" 2>/dev/null || true)"

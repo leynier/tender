@@ -10,6 +10,45 @@ export const RESUMED_GAP_MS = 30_000;
 export const STOP_SETTLE_MS = 90_000;
 /** T3 not answering counts as working, but only this long, so a broken server cannot bill on. */
 export const UNKNOWN_BUSY_MS = 30 * 60_000;
+export interface CpuSample {
+  /** /proc/stat ticks, all cores: work done, time other machines on the host took from it, and all time. */
+  busy: number;
+  stolen: number;
+  total: number;
+  /** CPU time of each of the cloud's own services, in microseconds, and when it was read. */
+  services: Record<string, number>;
+  atMs: number;
+}
+
+/** The cloud's own services on a boat machine: disk loading, snapshots, file watching. */
+export const isCloudService = (unit: string) => /^(ascii|ariana)-.*\.service$/.test(unit);
+
+/** The ticks of /proc/stat's first line. */
+export function cpuTicks(stat: string): { busy: number; stolen: number; total: number } {
+  // user nice system idle iowait irq softirq steal; guest time is already inside user.
+  const fields = stat.split("\n")[0]!.trim().split(/\s+/).slice(1, 9).map(Number);
+  const total = fields.reduce((a, b) => a + b, 0);
+  const stolen = fields[7] ?? 0;
+  return { busy: total - fields[3]! - (fields[4] ?? 0) - stolen, stolen, total };
+}
+
+/**
+ * Cores in use between two samples, without what the cloud's own services used. A service's time
+ * includes what was stolen from it while it ran, so stolen time leaves each one's share in proportion.
+ */
+export function coresUsed(before: CpuSample, after: CpuSample, cpus: number): number {
+  const total = after.total - before.total;
+  const elapsedMs = after.atMs - before.atMs;
+  if (total <= 0 || elapsedMs <= 0) return 0;
+  let cloudUs = 0;
+  for (const [unit, usage] of Object.entries(after.services)) cloudUs += Math.max(0, usage - (before.services[unit] ?? usage));
+  const busy = after.busy - before.busy;
+  const wanted = busy + after.stolen - before.stolen;
+  if (wanted <= 0) return 0;
+  const ownWanted = Math.max(0, (wanted / total) * cpus - cloudUs / 1000 / elapsedMs);
+  return ownWanted * (busy / wanted);
+}
+
 /** Counted in cores and smoothed, so a single-threaded build counts on any size. */
 export const CPU_BUSY_CORES = 0.5;
 /** CPU load holds the machine at most this long after its last use; longer jobs take a keep-awake. */

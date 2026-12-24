@@ -54,11 +54,11 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     {
       name: "acquire_machine",
       description:
-        "Get a cloud machine to run work on: call this before delegate_task instead of picking or creating machines yourself. tender picks a machine with a free agent slot (one that already has the project first, awake before asleep), wakes it, links it into your T3 Code, clones the project onto it when needed, and creates a new machine only when every one is full and the machine limit allows. Returns environmentId and projectId to pass as delegate_task's target. Call it once per piece of work you delegate, so work spreads over machines.",
+        "Get a cloud machine to run work on: call this before delegate_task instead of picking or creating machines yourself. tender picks a machine with a free agent slot (one that already has the project first, one with no agent on it before a shared one, awake before asleep), wakes it, links it into your T3 Code, clones the project onto it when needed, and creates a new machine only when every one is full and the machine limit allows. Returns environmentId and projectId to pass as delegate_task's target. Call it once per piece of work you delegate, so work spreads over machines.",
       inputSchema: {
         type: "object",
         properties: {
-          project: { type: "string", description: "Project on the mini PC's T3 (name, id or repository, see list_hub_projects) that the work needs" },
+          project: { type: "string", description: "Project on the mini PC's T3 (name, id or owner/repo, see list_hub_projects) that the work needs" },
           size: { type: "string", enum: ["small", "default", "large", "xlarge"], description: "Smallest machine size that fits the work (default: default)" },
           provider: providerArg,
           reason: { type: "string", description: "What the work is, shown in the machine's wake log" },
@@ -178,8 +178,8 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "add_project",
-      description: "Add a hub project to a machine, as T3 Code's \"Add to another machine\" does: cloned over HTTPS there, with its .env files. Returns once cloned.",
-      inputSchema: { type: "object", properties: { ...machineArg, project: { type: "string", description: "Project id, name or path on the hub" } }, required: ["machine", "project"] },
+      description: "Add a hub project to a machine, as T3 Code's \"Add to another machine\" does: cloned over HTTPS there, with its .env files. Returns once cloned; a project the machine already has is returned with existing true.",
+      inputSchema: { type: "object", properties: { ...machineArg, project: { type: "string", description: "Project id, name, path or owner/repo on the hub" } }, required: ["machine", "project"] },
       run: ({ machine, project }) => hub.addProject(machine, project),
       waitMs: SLOW_WAIT_MS,
     },

@@ -11,7 +11,7 @@
 // credential routing: tender's machines reach Claude and Codex through ccs-remote.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { availableParallelism, homedir } from "node:os";
@@ -19,6 +19,10 @@ import { join } from "node:path";
 import {
   CPU_BUSY_CORES,
   CPU_HOLD_MS,
+  coresUsed,
+  cpuTicks,
+  isCloudService,
+  type CpuSample,
   DRAIN_GRACE_MS,
   DUE_SOON_MS,
   MAX_KEEP_AWAKE_MINUTES,
@@ -104,6 +108,7 @@ async function refreshWorking() {
 }
 
 const CPU_COUNT = availableParallelism();
+const SERVICES_CGROUP = "/sys/fs/cgroup/system.slice";
 let cpuLoad = 0;
 /** "Sleep now" was asked for: CPU load no longer holds the machine up, agents still do. */
 let sleepRequested = false;
@@ -111,17 +116,22 @@ let cpuPrev = readCpu();
 const cpuBusy = () => !sleepRequested && cpuLoad > CPU_BUSY_CORES && Date.now() - lastUsedAt < CPU_HOLD_MS;
 const isBusy = () => agentsBusy() || cpuBusy();
 
-function readCpu() {
-  const fields = readFileSync("/proc/stat", "utf8").split("\n")[0]!.trim().split(/\s+/).slice(1).map(Number);
-  const idle = fields[3]! + (fields[4] ?? 0);
-  const total = fields.reduce((a, b) => a + b, 0);
-  return { busy: total - idle, total };
+function readCpu(): CpuSample {
+  const services: Record<string, number> = {};
+  try {
+    for (const unit of readdirSync(SERVICES_CGROUP)) {
+      if (!isCloudService(unit)) continue;
+      try {
+        services[unit] = Number(readFileSync(`${SERVICES_CGROUP}/${unit}/cpu.stat`, "utf8").match(/^usage_usec (\d+)/m)?.[1] ?? 0);
+      } catch {} // It ended meanwhile.
+    }
+  } catch {} // No cgroup v2: every load counts.
+  return { ...cpuTicks(readFileSync("/proc/stat", "utf8")), services, atMs: performance.now() };
 }
 
 function sampleCpu() {
   const now = readCpu();
-  const total = now.total - cpuPrev.total;
-  const usage = total > 0 ? ((now.busy - cpuPrev.busy) / total) * CPU_COUNT : 0;
+  const usage = coresUsed(cpuPrev, now, CPU_COUNT);
   cpuPrev = now;
   cpuLoad = cpuLoad * 0.8 + usage * 0.2;
 }

@@ -48,6 +48,9 @@ export interface Config {
   boatRefreshDays: number;
   /** Dollars a day for every machine together; past it keep-awake holds are dropped. */
   dailyBudget: number | null;
+  /** Author of the commits agents make on machines that have none set; empty leaves Git alone. */
+  gitName: string;
+  gitEmail: string;
   /** Idle time before a machine sleeps. */
   sleepAfterSecs: number;
   defaultSize: string;
@@ -124,6 +127,8 @@ export function loadConfig(): Config {
     dailyBudget: dollars("TENDER_DAILY_BUDGET"),
     maxMachines: int("TENDER_MAX_MACHINES", 4),
     boatRefreshDays: int("TENDER_BOAT_REFRESH_DAYS", 13),
+    gitName: (process.env.TENDER_GIT_NAME ?? "").trim(),
+    gitEmail: (process.env.TENDER_GIT_EMAIL ?? "").trim(),
     sleepAfterSecs: int("TENDER_SLEEP_AFTER_SECS", 180),
     defaultSize: process.env.TENDER_DEFAULT_SIZE || "default",
     machineConfigDir: (process.env.TENDER_MACHINE_CONFIG_DIR ?? "").trim(),

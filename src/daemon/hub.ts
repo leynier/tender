@@ -260,35 +260,34 @@ export class Hub {
 
   /** The hub's live projects that have a git remote, pinned first, then most recently used. */
   async projects(): Promise<HubProject[]> {
-    const hub = this.hub();
-    const res = await fetch(`${hub.url}/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1`, {
-      headers: { authorization: `Bearer ${hub.token}`, "x-t3-orchestration-protocol": "2" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) throw new HttpError(502, `hub shell: HTTP ${res.status}`, "hub_error");
-    return cloneable(await res.json());
+    return shellProjects(this.hub());
+  }
+
+  /** The hub project `ref` names (id, name, path or repository), or a 404. */
+  async findProject(ref: string): Promise<HubProject> {
+    const project = matchProject(await this.projects(), ref);
+    if (!project) throw new HttpError(404, `no project ${ref} with a git remote on the hub`, "project_not_found");
+    return project;
   }
 
   /**
    * Adds a hub project to a machine: cloned over HTTPS on the machine (progress shows in T3 Code),
    * then the env files written in. Returns the files that could not be copied, with the reason.
+   * One the machine already has is returned as it is, with `existing`.
    */
-  /** The hub project `ref` names (id, name, path or repository), or a 404. */
-  async findProject(ref: string): Promise<HubProject> {
-    const project = (await this.projects()).find((p) => p.id === ref || p.name === ref || p.path === ref || p.repository === ref);
-    if (!project) throw new HttpError(404, `no project ${ref} with a git remote on the hub`, "project_not_found");
-    return project;
-  }
-
-  async addProject(machine: string, projectRef: string): Promise<{ project: string; projectId: string; failed: string[] }> {
-    const projects = await this.projects();
-    const project = projects.find((p) => p.id === projectRef || p.name === projectRef || p.path === projectRef || p.repository === projectRef);
-    if (!project) throw new HttpError(404, `no project ${projectRef} with a git remote on the hub`, "project_not_found");
+  async addProject(machine: string, projectRef: string): Promise<{ project: string; projectId: string; existing: boolean; failed: string[] }> {
+    const project = await this.findProject(projectRef);
     let row = this.machines.get(machine);
     if (row.state !== "running") row = await this.machines.wake(row.id, "add project");
     const hub = this.hub();
-    const files = await this.filesToCopy(hub, project);
     const upstream = this.upstream(row);
+    const there = (await shellProjects(upstream)).find((p) => p.repository !== null && p.repository === project.repository && p.subdirectory === project.subdirectory);
+    if (there) {
+      this.rememberProject(row, project, there.id);
+      log("hub.project_exists", { machine: row.name, project: project.name });
+      return { project: project.name, projectId: there.id, existing: true, failed: [] };
+    }
+    const files = await this.filesToCopy(hub, project);
     const config = await t3Call(upstream.url, upstream.token, "server.getConfig", {});
     const started = await t3Call(upstream.url, upstream.token, "projectClone.start", {
       projectId: randomUUID(),
@@ -317,12 +316,16 @@ export class Hub {
       );
     }
     log("hub.project_added", { machine: row.name, project: project.name, files: files.files.length, failed: failed.length });
+    this.rememberProject(row, project, projectId);
+    return { project: project.name, projectId, existing: false, failed };
+  }
+
+  private rememberProject(row: MachineRow, project: HubProject, projectId: string) {
     this.machines.store.db
       .prepare(
         "INSERT INTO machine_projects (machine_id, hub_project, project_id, name, repository, added_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id, hub_project) DO UPDATE SET project_id = excluded.project_id, added_at = excluded.added_at",
       )
       .run(row.id, project.id, projectId, project.name, project.repository, Date.now());
-    return { project: project.name, projectId, failed };
   }
 
   /** The ignored files T3 Code's dialog selects by default (env files), with their contents. */
@@ -342,6 +345,25 @@ export class Hub {
     }
     return { files, failed };
   }
+}
+
+/** A T3 server's live projects that have a git remote. */
+async function shellProjects(t3: { url: string; token: string }): Promise<HubProject[]> {
+  const res = await fetch(`${t3.url}/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1`, {
+    headers: { authorization: `Bearer ${t3.token}`, "x-t3-orchestration-protocol": "2" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new HttpError(502, `T3 project list: HTTP ${res.status}`, "hub_error");
+  return cloneable(await res.json());
+}
+
+/** The project `ref` names: id, name, path, repository (`github.com/owner/repo`) or `owner/repo`. */
+export function matchProject(projects: HubProject[], ref: string): HubProject | undefined {
+  const repo = ref.toLowerCase().replace(/\.git$/, "");
+  return (
+    projects.find((p) => p.id === ref || p.name === ref || p.path === ref || p.repository === ref) ??
+    (/^[^/\s]+\/[^/\s]+$/.test(repo) ? projects.find((p) => p.repository?.toLowerCase().endsWith(`/${repo}`)) : undefined)
+  );
 }
 
 /** T3's `repositoryGroupingKeyOf`: what its sidebar groups checkouts by. */
