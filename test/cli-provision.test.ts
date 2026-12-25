@@ -80,3 +80,36 @@ describe("agent CLI provisioning", () => {
     expect(provision).toContain('bash "$dir/machine-config/install.sh"');
   });
 });
+
+describe("T3 release", () => {
+  const PIN = "0.1.18-nightly.20261224.6720";
+  const target = provision.match(/newest_version\(\)[\s\S]*?\nt3_target\(\) \{[\s\S]*?\n\}\n/)![0]!;
+  /** What a machine whose service runs `current` gets; undefined: a new machine, with no service. */
+  const release = (current?: string) => {
+    const unit = join(mkdtempSync(join(tmpdir(), "t3-unit-")), "t3code.service");
+    if (current) writeFileSync(unit, `[Service]\nExecStart=/home/user/.t3/runtime/versions/${current}/t3 __service-launcher\n`);
+    // The script's own options: a failing step ends provisioning.
+    return execFileSync("bash", ["-c", `set -euo pipefail\n${target}\nr="$(t3_target "$1" "$2")"\necho "$r"`, "t3", PIN, unit], { encoding: "utf8" }).trim();
+  };
+
+  it("installs the pin on a new machine, which has no service yet", () => {
+    expect(release()).toBe(PIN);
+  });
+
+  it("moves older releases to the pin and keeps a newer nightly", () => {
+    expect(release("0.1.17-nightly.20261219.6451")).toBe(PIN);
+    expect(release("0.1.17")).toBe(PIN);
+    expect(release(PIN)).toBe(PIN);
+    expect(release("0.1.18-nightly.20261225.6761")).toBe("0.1.18-nightly.20261225.6761");
+  });
+
+  it("takes the newest nightly, never stable, when a stable release is ahead of the pin", () => {
+    expect(release("0.1.18")).toBe("nightly");
+    expect(release("0.2.0")).toBe("nightly");
+  });
+
+  it("never lets the installer fall back to its stable default", () => {
+    expect(provision.match(/t3\.codes\/install\.sh/g)).toHaveLength(1);
+    expect(provision).toContain('T3CODE_CHANNEL=nightly T3CODE_VERSION="${target#nightly}"');
+  });
+});

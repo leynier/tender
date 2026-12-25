@@ -8,7 +8,7 @@ import type { Config } from "../src/daemon/config.ts";
 import { failureText, Machines } from "../src/daemon/machines.ts";
 import type { Provider, ProviderName, SandboxState } from "../src/daemon/provider.ts";
 import { Store, type MachineRow } from "../src/daemon/store.ts";
-import { isOlderT3 } from "../src/shared/version.ts";
+import { needsT3 } from "../src/shared/version.ts";
 import { T3_VERSION } from "../src/policies/generated/rpc.ts";
 
 /** A cloud whose sandboxes the test moves between states. */
@@ -43,6 +43,7 @@ describe("providers", () => {
   /** Machines whose watchdog refuses to drain: an agent is working. */
   let busy: Set<string>;
   let watchdogCalls: string[];
+  let liveT3: string;
 
   const add = (name: string, provider: ProviderName, state: MachineRow["state"]) => {
     store.insertMachine({
@@ -59,13 +60,14 @@ describe("providers", () => {
     store = new Store(join(dir, "tender.sqlite"));
     busy = new Set();
     watchdogCalls = [];
+    liveT3 = T3_VERSION;
     // Every machine's T3 and watchdog.
     server = createServer((req, res) => {
       const [, name, action] = req.url!.split("/");
       if (action) watchdogCalls.push(`${name} ${action}`);
       const refused = action === "drain" && busy.has(name!);
       res.writeHead(refused ? 409 : 200, { "content-type": "application/json" });
-      res.end(JSON.stringify(refused ? { error: "busy", message: "an agent is working" } : { phase: "active" }));
+      res.end(JSON.stringify(refused ? { error: "busy", message: "an agent is working" } : { phase: "active", serverVersion: liveT3 }));
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -75,7 +77,7 @@ describe("providers", () => {
       ["boat", boat as unknown as Provider],
       ["instabox", instabox as unknown as Provider],
     ]);
-    const config = { publicHost: "h", proxyPorts: { first: 47800, last: 47819 }, defaultSize: "default", machineConfigDir: "", secretsDir: dir } as Config;
+    const config = { publicHost: "h", proxyPorts: { first: 47800, last: 47819 }, defaultSize: "default", machineConfigDir: "", secretsDir: dir, gitName: "", gitEmail: "" } as Config;
     machines = new Machines(config, store, providers, "boat", { provisionScript: "", watchdogBundle: "" });
   });
   afterEach(() => {
@@ -139,6 +141,19 @@ describe("providers", () => {
     expect(() => machines.enabledDefaultProvider()).toThrow("every provider is turned off");
   });
 
+  it("a wake records the T3 the machine really runs, and moves it back to a nightly", async () => {
+    add("a", "instabox", "sleeping");
+    store.updateMachine("m-a", { provisionRevision: (machines as unknown as { revision: string }).revision });
+    const provisioned: string[] = [];
+    (instabox as unknown as { exec: Provider["exec"] }).exec = async (_id, script) => {
+      provisioned.push(script.match(/export T3_VERSION='([^']*)'/)![1]!);
+      return { success: true, exitCode: 0, stdout: JSON.stringify({ environmentId: "e", t3Version: T3_VERSION }), stderr: "", timedOut: false };
+    };
+    liveT3 = "0.2.0"; // Updated from an app on the stable channel.
+    expect((await machines.wake("a", "test")).t3Version).toBe(T3_VERSION);
+    expect(provisioned).toEqual([T3_VERSION]);
+  });
+
   it("confirmPower records a machine that stopped as asleep, and starts nothing", async () => {
     add("a", "instabox", "running");
     await machines.confirmPower("m-a");
@@ -151,13 +166,17 @@ describe("providers", () => {
   });
 });
 
-describe("isOlderT3", () => {
+describe("needsT3", () => {
   it("orders nightlies by build and versions by number", () => {
-    expect(isOlderT3("0.1.17-nightly.20261219.6451", "0.1.18-nightly.20261224.6720")).toBe(true);
-    expect(isOlderT3("0.1.18-nightly.20261224.6720", "0.1.18-nightly.20261224.6720")).toBe(false);
+    expect(needsT3("0.1.17-nightly.20261219.6451", "0.1.18-nightly.20261224.6720")).toBe(true);
+    expect(needsT3("0.1.18-nightly.20261224.6720", "0.1.18-nightly.20261224.6720")).toBe(false);
     // Updated from the app past the pin: left as it is.
-    expect(isOlderT3("0.1.18-nightly.20261225.6800", "0.1.18-nightly.20261224.6720")).toBe(false);
-    expect(isOlderT3(null, "0.1.18-nightly.20261224.6720")).toBe(true);
+    expect(needsT3("0.1.18-nightly.20261225.6800", "0.1.18-nightly.20261224.6720")).toBe(false);
+    expect(needsT3(null, "0.1.18-nightly.20261224.6720")).toBe(true);
+  });
+
+  it("moves a machine off a stable release, whatever its number", () => {
+    for (const stable of ["0.1.17", "0.1.18", "0.2.0"]) expect(needsT3(stable, "0.1.18-nightly.20261224.6720")).toBe(true);
   });
 });
 

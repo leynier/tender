@@ -7,7 +7,7 @@ import type { MachineRow, MachineState, Store } from "./store.ts";
 import { WatchdogClient, WatchdogError, type WatchdogStatus } from "./watchdogclient.ts";
 import { HttpError, randomToken } from "../shared/http.ts";
 import { errorMessage, log } from "../shared/log.ts";
-import { isOlderT3 } from "../shared/version.ts";
+import { needsT3 } from "../shared/version.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import {
   MACHINE_SIZES,
@@ -358,13 +358,16 @@ export class Machines extends EventEmitter<MachineEvents> {
     throw new HttpError(504, `${provider.name} sandbox did not start in time`, "sandbox_timeout");
   }
 
-  /** Waits until T3 answers its descriptor through the public URL. */
-  private async waitT3(upstreamUrl: string) {
+  /** Waits until T3 answers its descriptor through the public URL; returns the version it runs. */
+  private async waitT3(upstreamUrl: string): Promise<string | null> {
     const deadline = Date.now() + WAIT_T3_MS;
     while (Date.now() < deadline) {
       try {
         const res = await fetch(`${upstreamUrl}/.well-known/t3/environment`, { signal: AbortSignal.timeout(5000) });
-        if (res.ok) return;
+        if (res.ok) {
+          const version = ((await res.json()) as { serverVersion?: unknown }).serverVersion;
+          return typeof version === "string" ? version : null;
+        }
       } catch {}
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -498,7 +501,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       await provider.resume(sandboxId, size ? { size } : {});
       await this.waitRunning(provider, sandboxId);
     }
-    await this.waitT3(row.upstreamUrl!);
+    const liveT3 = await this.waitT3(row.upstreamUrl!);
     const watchdog = this.watchdog(row);
     if (watchdog) await watchdog.activity(true).catch((e) => log("machine.watchdog_unreachable", { id, error: errorMessage(e) }));
     row = this.update(id, {
@@ -506,10 +509,12 @@ export class Machines extends EventEmitter<MachineEvents> {
       lastWakeAt: Date.now(),
       lastError: null,
       captureConfirmed: 0,
+      // The app can change a machine's T3 without tender.
+      ...(liveT3 ? { t3Version: liveT3 } : {}),
       ...(size ? { size } : {}),
     });
     // A new T3 version or new scripts: re-provision now (T3 restarts only for a new version).
-    if (isOlderT3(row.t3Version, T3_VERSION) || row.provisionRevision !== this.revision) {
+    if (needsT3(row.t3Version, T3_VERSION) || row.provisionRevision !== this.revision) {
       await this.reprovision(row).catch((e) => log("machine.reprovision_failed", { id, error: errorMessage(e) }));
       row = this.get(id);
     }
@@ -542,7 +547,7 @@ export class Machines extends EventEmitter<MachineEvents> {
 
   /** Re-applies provisioning on a running machine, upgrading T3 to the pinned version. */
   async reprovision(row: MachineRow): Promise<MachineRow> {
-    const upgrade = isOlderT3(row.t3Version, T3_VERSION);
+    const upgrade = needsT3(row.t3Version, T3_VERSION);
     const provisioned = await this.provision(row, this.providerFor(row), { mintUpstream: false, t3Version: T3_VERSION });
     if (upgrade) await this.waitT3(row.upstreamUrl!);
     log("machine.reprovisioned", { id: row.id, t3: provisioned.t3Version, upgrade });
