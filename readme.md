@@ -41,7 +41,7 @@ tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev
 - **Sleeping machines keep their disks.** Asleep, a machine costs only its disk, so a few machines created ahead and left asleep are cheap and wake in seconds. boat keeps a stopped disk 14 days and may delete it later, so tender wakes a boat machine once it has slept `TENDER_BOAT_REFRESH_DAYS` (13 by default; 0 turns it off). It goes back to sleep a few minutes later and picks up pending updates meanwhile. instabox has no such limit.
 - **Agents place their own work.** `acquire_machine` hands an agent the machine to delegate to: one with a free agent slot (where the project already is, awake before asleep), woken, linked and with the project cloned, or a new one when every machine is full and `TENDER_MAX_MACHINES` allows. Slots per size: small 1, default 2, large 4, xlarge 8.
 - **CLI, JSON API and MCP server.** Agents can create, wake, pair and budget machines themselves.
-- **Stays current with T3 Code.** A daily GitHub Action keeps one pull request open that moves the pinned T3 Code to the newest nightly and lists any new RPCs nobody has classified yet.
+- **Stays current with T3 Code.** Machines always run a T3 Code nightly, with thread groups turned on. A daily GitHub Action keeps one pull request open that moves the pinned T3 Code to the newest nightly and lists any new RPCs nobody has classified yet.
 
 ## Quick start
 

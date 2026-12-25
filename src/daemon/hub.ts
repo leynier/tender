@@ -193,7 +193,7 @@ export class Hub {
   private readonly lastPrefSync = new Map<string, { at: number; ok: boolean }>();
 
   /**
-   * Copies the hub's model picker onto a running machine in the background. A failed or incomplete
+   * Copies the hub's model picker onto a running machine, and turns thread groups on, in the background. A failed or incomplete
    * sync (T3 still probing providers) is tried again after 30 seconds; a good one, after 10 minutes
    * so a later change on the PC is picked up. Failures never fail create or wake.
    */
@@ -210,7 +210,7 @@ export class Hub {
       .finally(() => this.syncingPrefs.delete(row.id));
   }
 
-  /** Reads the live hub picker and writes the mapped prefs onto the machine. */
+  /** Turns thread groups on, then reads the live hub picker and writes the mapped prefs onto the machine. */
   async syncModelPrefs(row: MachineRow): Promise<boolean> {
     if (!this.enabled || row.state !== "running") return false;
     const hub = this.hub();
@@ -221,6 +221,11 @@ export class Hub {
       t3Call(machine.url, machine.token, "server.getSettings", {}),
       t3Call(machine.url, machine.token, "server.getConfig", {}),
     ]);
+    // Applied by T3 at once: a machine with agents at work needs no restart. Editing the file would.
+    if (machineSettings?.threadGroupsEnabled === false) {
+      await t3Call(machine.url, machine.token, "server.updateSettings", { patch: { threadGroupsEnabled: true } });
+      log("hub.thread_groups_on", { id: row.id, name: row.name });
+    }
     if (!catalogsReady(hubConfig, machineSettings, machineConfig)) return false;
     const mapped = mapModelPrefs(hubSettings, hubConfig, machineSettings, machineConfig);
     for (const upsert of mapped.customModelUpserts) {

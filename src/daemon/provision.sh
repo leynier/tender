@@ -112,23 +112,35 @@ require_cli() {
   fi
 }
 
-# The user can update a machine's T3 from the app, past the release tender pins. T3 refuses an older
-# build on a newer database, so a machine ahead of the pin keeps its release.
-if [ "$live" = 0 ]; then
-  service_t3="$(sed -n 's#^ExecStart=.*/runtime/versions/\([^/]*\)/.*#\1#p' "$units/t3code.service" 2>/dev/null | tail -n 1)"
-  if [ -n "$service_t3" ] && [ "$(printf '%s\n%s\n' "$T3_VERSION" "$service_t3" | sort -V | tail -n 1)" = "$service_t3" ]; then
-    T3_VERSION="$service_t3"
+newest_version() { printf '%s\n' "$@" | sort -V | tail -n 1; }
+# The T3 to run, always a nightly: tender's pin ($1), or what the service unit ($2) runs when that is
+# ahead of it. The user can update T3 from the app past the pin, and T3 refuses an older build on a
+# newer database. Prints "nightly", for the newest one, when a stable release is what is ahead.
+t3_target() {
+  local pin="$1" unit="$2" current=""
+  # A new machine has no service yet.
+  if [ -f "$unit" ]; then
+    current="$(sed -n 's#^ExecStart=.*/runtime/versions/\([^/]*\)/.*#\1#p' "$unit" | tail -n 1)"
   fi
-fi
+  case "$current" in
+    "") echo "$pin" ;;
+    *-nightly.*) newest_version "$pin" "$current" ;;
+    *) if [ "$(newest_version "${pin%%-*}" "${current%%-*}")" = "${current%%-*}" ]; then echo nightly; else echo "$pin"; fi ;;
+  esac
+}
 
 # 1. T3, pinned. Restarted only when something it runs on changed: a restart drops every client.
-if [ "$live" = 0 ] && [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$T3_VERSION" ]; then
-  if ! curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION="$T3_VERSION" sh >"$dir/install.log" 2>&1; then
-    echo "T3 install failed" >&2
-    tail -n 40 "$dir/install.log" >&2
-    exit 1
+if [ "$live" = 0 ]; then
+  target="$(t3_target "$T3_VERSION" "$units/t3code.service")"
+  if [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$target" ]; then
+    # With no version given, the installer takes the channel's newest; its own default is stable.
+    if ! curl -fsSL https://t3.codes/install.sh | T3CODE_CHANNEL=nightly T3CODE_VERSION="${target#nightly}" sh >"$dir/install.log" 2>&1; then
+      echo "T3 install failed" >&2
+      tail -n 40 "$dir/install.log" >&2
+      exit 1
+    fi
+    restart_t3=1
   fi
-  restart_t3=1
 fi
 
 # Agent CLIs, latest from each vendor. T3 is restarted when a binary changes.
@@ -200,13 +212,14 @@ fi
 [ -z "${GIT_NAME:-}" ] || git config --global user.name >/dev/null || git config --global user.name "$GIT_NAME"
 [ -z "${GIT_EMAIL:-}" ] || git config --global user.email >/dev/null || git config --global user.email "$GIT_EMAIL"
 
-# 2. Settings T3 reads at start: linked environments on, so the mini PC's T3 can link to it.
+# 2. Settings T3 reads at start: thread groups (a beta, off by default) on, for the agents' group tool.
+# tender turns it on without a restart on machines already running (hub.ts).
 settings="$HOME/.t3/userdata/settings.json"
 before="$(cat "$settings" 2>/dev/null || true)"
 COPILOT="${ENABLE_COPILOT:-0}" OPENCODE="$([ -n "${CCS_URL:-}" ] && echo 1 || echo 0)" OPENCODE_BIN="$opencode_bin" node -e '
   const fs = require("fs"), f = process.argv[1];
   const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
-  s.linkedEnvironmentsEnabled = true;
+  s.threadGroupsEnabled = true;
   // Providers beyond Claude and Codex, added once: a choice made later in T3 stays.
   const instances = (s.providerInstances ??= {});
   const add = (id, value) => { if (!instances[id]) instances[id] = value; };
