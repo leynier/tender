@@ -31,7 +31,7 @@ const apiToken = readSecret(config, "api-token", true);
 const store = new Store(join(config.dataDir, "tender.sqlite"));
 const providers = new Map<ProviderName, Provider>();
 const boatKey = readSecret(config, "boat-api-key");
-if (boatKey) providers.set("boat", new BoatProvider(new Boat(boatKey, config.boatApiUrl)));
+if (boatKey) providers.set("boat", new BoatProvider(new Boat(boatKey, config.boatApiUrl, config.boatOrg)));
 const instaboxKey = readSecret(config, "instabox-api-key");
 if (instaboxKey) providers.set("instabox", new Instabox(instaboxKey, config.instaboxApiUrl, config.instaboxTemplate));
 if (providers.size === 0) throw new Error("no cloud provider configured: put boat-api-key or instabox-api-key in the secrets directory");
