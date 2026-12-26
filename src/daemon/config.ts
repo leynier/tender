@@ -50,6 +50,8 @@ export interface Config {
   boatRefreshDays: number;
   /** Dollars a day for every machine together; past it keep-awake holds are dropped. */
   dailyBudget: number | null;
+  /** Percent of a provider's plan kept unused: at it, nothing starts its machines. 0 turns it off. */
+  planReservePercent: number;
   /** Author of the commits agents make on machines that have none set; empty leaves Git alone. */
   gitName: string;
   gitEmail: string;
@@ -91,6 +93,14 @@ const dollars = (name: string) => {
   return value;
 };
 
+const percent = (name: string, fallback: number) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error(`${name} must be a percent from 0 to 100`);
+  return value;
+};
+
 const range = (name: string, fallback: string) => {
   const raw = process.env[name] || fallback;
   const match = raw.match(/^(\d+)-(\d+)$/);
@@ -129,6 +139,7 @@ export function loadConfig(): Config {
     certFile: process.env.TENDER_CERT_FILE || "/run/certs/cert.pem",
     keyFile: process.env.TENDER_KEY_FILE || "/run/certs/key.pem",
     dailyBudget: dollars("TENDER_DAILY_BUDGET"),
+    planReservePercent: percent("TENDER_PLAN_RESERVE_PERCENT", 2),
     maxMachines: int("TENDER_MAX_MACHINES", 4),
     boatRefreshDays: int("TENDER_BOAT_REFRESH_DAYS", 13),
     gitName: (process.env.TENDER_GIT_NAME ?? "").trim(),

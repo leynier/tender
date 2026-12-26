@@ -1,6 +1,7 @@
 // A minimal MCP server (streamable HTTP, JSON responses, stateless) over the same services as the
 // API, so agents in T3 can manage machines. Register it with T3's MCP settings using the API token.
 
+import { deleteMachine } from "./deletion.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ApiDeps } from "./api.ts";
 import type { Router } from "./router.ts";
@@ -40,7 +41,7 @@ const SERVER_INFO = { name: "tender", version: TENDER_VERSION };
 /** Tools and event types change only with a new tender release. */
 const CACHE = { ttlMs: 3_600_000, cacheScope: "private" };
 const INSTRUCTIONS =
-  "tender runs T3 Code machines on boat.dev or instabox.sh that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
+  "tender runs T3 Code machines on boat.dev or instabox.sh that sleep when idle. To run work on one, call acquire_machine, then delegate_task with the environmentId and projectId it returns. Slow tools (create_machine, acquire_machine, wake_machine, resize_machine, add_project, delete_machine) answer as MCP tasks when the client supports them, otherwise with a job for wait_for_job. The event machine.state_changed reports machines becoming ready (running), asleep or deleted.";
 
 const machineArg = { machine: { type: "string", description: "Machine name or id" } };
 const providerArg = {
@@ -82,22 +83,22 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "list_machines",
-      description: "List tender machines on their cloud providers with their state (running, sleeping, ...), size, provider and what their watchdog reports. providerEnabled false: its provider is turned off and nothing can wake it.",
+      description: "List tender machines on their cloud providers with their state (running, sleeping, ...), size, provider and what their watchdog reports. blocked: why nothing can wake it (its provider is turned off or its plan is used up).",
       inputSchema: { type: "object", properties: {} },
       run: () => machines.list().map((row) => machines.view(row, monitor.status(row.id))),
     },
     {
       name: "set_provider",
       description:
-        "Turn a cloud provider on or off for all of tender, only when the user asks for it. Off, nothing creates or wakes its machines and the awake ones go to sleep: idle ones now, one with an agent at work when it finishes. force stops those too, and their agents' work with them.",
+        "Turn a cloud provider on or off for all of tender, only when the user asks for it. Off, nothing creates or wakes its machines and the awake ones go to sleep: idle ones now, one with an agent at work when it finishes. force stops those too, and their agents' work with them. A result with planRefusal is on but its plan is used up, so nothing starts; overage accepts extra billing until the plan renews, only when the user agrees to pay it.",
       inputSchema: {
         type: "object",
-        properties: { provider: { type: "string", enum: ["boat", "instabox"] }, enabled: { type: "boolean" }, force: { type: "boolean" } },
+        properties: { provider: { type: "string", enum: ["boat", "instabox"] }, enabled: { type: "boolean" }, force: { type: "boolean" }, overage: { type: "boolean" } },
         required: ["provider", "enabled"],
       },
-      run: ({ provider, enabled, force }) => {
+      run: ({ provider, enabled, force, overage }) => {
         if (typeof enabled !== "boolean") throw new HttpError(400, "enabled must be true or false", "bad_enabled");
-        return machines.setProviderEnabled(provider, enabled, { force: force === true });
+        return machines.setProviderEnabled(provider, enabled, { force: force === true, overage: overage === true });
       },
     },
     {
@@ -185,14 +186,11 @@ export function registerMcp(router: Router, { machines, monitor, pairing, proxie
     },
     {
       name: "delete_machine",
-      description: "Delete a machine and its cloud sandbox. Irreversible: the disk and its chats are gone.",
-      inputSchema: { type: "object", properties: machineArg, required: ["machine"] },
-      run: async ({ machine }) => {
-        const row = machines.get(machine);
-        await hub.unlink(row);
-        await machines.remove(row.id);
-        return { ok: true };
-      },
+      description:
+        "Delete a machine and its cloud sandbox. Irreversible: the disk and its chats are gone. Wakes it to check first, and refuses while an agent works on it or its Git checkouts have uncommitted changes, stashes or commits on no remote. Then push that work, or ask the user before using force (saves a copy of it on tender's computer, whose path is returned, and deletes) or discard (deletes without checking).",
+      inputSchema: { type: "object", properties: { ...machineArg, force: { type: "boolean" }, discard: { type: "boolean" } }, required: ["machine"] },
+      run: ({ machine, force, discard }) => deleteMachine({ machines, hub }, machine, { force: force === true, discard: discard === true }),
+      waitMs: SLOW_WAIT_MS,
     },
     {
       name: "wait_for_job",

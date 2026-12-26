@@ -23,6 +23,8 @@ export interface Machine {
   lastError: string | null;
   dailyBudget: number | null;
   providerEnabled: boolean;
+  /** Why nothing can wake it now, or null. */
+  blocked: string | null;
   proxyUrl: string;
   links: { target: string; url: string; expiresAt: string }[];
   watchdog?: Watchdog | null;
@@ -31,6 +33,8 @@ export interface Machine {
 export interface Provider {
   name: string;
   enabled: boolean;
+  planRefusal: string | null;
+  overage: boolean;
   machines: number;
   awake: number;
 }
@@ -38,6 +42,7 @@ export interface Provider {
 export interface ProviderSwitch {
   provider: string;
   enabled: boolean;
+  planRefusal: string | null;
   sleeping: string[];
   working: string[];
   failed: { machine: string; error: string }[];

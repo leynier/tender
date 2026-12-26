@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Costs } from "../src/daemon/costs.ts";
+import { Costs, planLeft } from "../src/daemon/costs.ts";
 import type { Machines } from "../src/daemon/machines.ts";
 import { Store, type MachineRow } from "../src/daemon/store.ts";
 
@@ -134,5 +134,45 @@ describe("costs", () => {
     // A closed window is not asked for again.
     await costs.wakes("web");
     expect(usageCalls).toHaveLength(3);
+  });
+
+  it("blocks a provider at its plan's reserve, until extra billing is accepted or the plan renews", async () => {
+    const { store, machines, dropped } = setup({ today: {}, month: {}, totalToday: 0, keepAwake: true });
+    store.insertMachine(row("m1", "dev"));
+    const provider = machines.providers.get("boat")!;
+    const base = await provider.account();
+    let account: Json = { ...base, periodEnd: "2999-01-14T00:00:00Z" };
+    provider.account = async () => account;
+    const emitted: string[] = [];
+    (machines as Json).emit = (_e: string, r: MachineRow) => emitted.push(r.name);
+    const costs = new Costs(machines, null, 2);
+    expect(costs.refusal("boat")).toBeNull(); // Not read yet.
+    await costs.refresh();
+    expect(costs.refusal("boat")).toBeNull();
+    expect(dropped).toEqual([]);
+    account = { ...account, includedHoursRemaining: 11 }; // 2% of 555.56 is 11.1.
+    await costs.refresh();
+    expect(costs.refusal("boat")).toContain("11.0 of 556 hours left until 2999-01-14");
+    expect(emitted).toEqual(["dev"]);
+    expect(dropped).toEqual(["dev:0"]);
+    provider.account = async () => ({ ...account, includedHours: null, includedHoursRemaining: null }); // A failed read.
+    await costs.refresh();
+    expect(costs.refusal("boat")).not.toBeNull();
+    costs.setOverage("boat", true);
+    expect(costs.refusal("boat")).toBeNull();
+    account = { ...account, periodEnd: "2999-02-14T00:00:00Z" }; // The next period needs its own consent.
+    provider.account = async () => account;
+    await costs.refresh();
+    expect(costs.refusal("boat")).not.toBeNull();
+    account = { ...account, periodEnd: "2020-01-01T00:00:00Z" };
+    await costs.refresh();
+    expect(costs.refusal("boat")).toBeNull();
+    expect(new Costs(machines, null).refusal("boat")).toBeNull();
+  });
+
+  it("reads what is left of a plan in hours or in dollars", async () => {
+    const base = { tier: null, plan: null, planDollars: null, walletDollars: null, includedHours: null, includedHoursRemaining: null, periodEnd: null, trialHoursRemaining: null };
+    expect(planLeft(base)).toBeNull();
+    expect(planLeft({ ...base, planDollars: 8.26, creditRemainingDollars: 0 })).toMatchObject({ left: 0, total: 8.26 });
   });
 });

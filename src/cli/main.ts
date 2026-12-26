@@ -24,9 +24,10 @@ Usage: tender <command> [args]
   resize <machine> <size>         small, default, large or xlarge
   wakes <machine> [--costs]       What woke a machine, most recent first; --costs adds each wake's cost
   budget <machine> <dollars|off>  Daily budget: past it, keep-awake holds are dropped
-  provider [boat|instabox] [on|off] [--force]
+  provider [boat|instabox] [on|off] [--force] [--overage]
                                   Turn a provider off: nothing creates or wakes its machines, and the
-                                  awake ones sleep (--force: also those with an agent at work)
+                                  awake ones sleep (--force: also those with an agent at work).
+                                  on --overage: past its plan too, billed extra until the plan renews
   clients <machine>               Paired T3 Code clients
   revoke <machine> <client>       Revoke a paired client by the id 'clients' shows
   add-project <machine> <project> Copy a project (and its .env files) from the hub T3
@@ -37,7 +38,10 @@ Usage: tender <command> [args]
   signin --forget antigravity     New machines stop getting the kept Antigravity sign-in
   link <machine>                  Link a running machine again into the hub and peer T3 servers
   reprovision <machine>           Re-apply provisioning on a running machine
-  rm <machine> --yes              Delete a machine and its sandbox
+  rm <machine> --yes [--force | --discard]
+                                  Delete a machine and its sandbox. Refused while an agent works or it
+                                  has unpushed work; --force saves a copy of that work first,
+                                  --discard deletes without checking
   status                          Daemon health
   panel                           Print the web panel's addresses
 
@@ -141,6 +145,8 @@ async function main() {
       size: { type: "string" },
       provider: { type: "string" },
       force: { type: "boolean" },
+      discard: { type: "boolean" },
+      overage: { type: "boolean" },
       hours: { type: "string" },
       off: { type: "boolean" },
       yes: { type: "boolean" },
@@ -237,13 +243,14 @@ async function main() {
       if (!a) {
         const { providers } = await call("GET", "/providers");
         if (values.json) return print(providers);
-        table([["PROVIDER", "STATUS", "MACHINES", "AWAKE"], ...providers.map((p: Json) => [p.name, p.enabled ? "on" : "off", String(p.machines), String(p.awake)])]);
+        table([["PROVIDER", "STATUS", "MACHINES", "AWAKE"], ...providers.map((p: Json) => [p.name, p.enabled ? (p.planRefusal ? "plan used up" : p.overage ? "on, extra billing" : "on") : "off", String(p.machines), String(p.awake)])]);
         return;
       }
-      if (b !== "on" && b !== "off") throw new Error("usage: tender provider <boat|instabox> <on|off> [--force]");
-      const out = await call("POST", `/providers/${encodeURIComponent(a)}`, { enabled: b === "on", force: values.force === true });
+      if (b !== "on" && b !== "off") throw new Error("usage: tender provider <boat|instabox> <on|off> [--force] [--overage]");
+      const out = await call("POST", `/providers/${encodeURIComponent(a)}`, { enabled: b === "on", force: values.force === true, overage: values.overage === true });
       if (values.json) return print(out);
       console.log(`${out.provider} is ${out.enabled ? "on" : "off"}.`);
+      if (out.enabled && out.planRefusal) console.log(`Nothing starts yet: ${out.planRefusal}.`);
       if (out.sleeping.length) console.log(`Going to sleep: ${out.sleeping.join(", ")}.`);
       if (out.working.length) console.log(`An agent is working, asleep when it finishes: ${out.working.join(", ")}. --force stops them now.`);
       for (const f of out.failed) console.log(`${f.machine}: ${f.error}`);
@@ -293,8 +300,11 @@ async function main() {
       return print(await call("POST", `/machines/${m(a)}/reprovision`));
     case "rm": {
       if (!values.yes) throw new Error(`deleting ${a} removes its disk and chats for good; pass --yes`);
-      await call("DELETE", `/machines/${m(a)}`);
-      return console.log(`Deleted ${a}.`);
+      const out = await call("DELETE", `/machines/${m(a)}${values.discard ? "?discard=1" : values.force ? "?force=1" : ""}`);
+      if (values.json) return print(out);
+      console.log(`Deleted ${a}.`);
+      if (out.saved) console.log(`Its unsaved work is in ${out.saved} in tender's container; copy it out with:\n  docker compose cp tender:${out.saved} .`);
+      return;
     }
     case "acquire": {
       const out = await call("POST", "/acquire", { project: values.project, size: values.size, provider: values.provider });

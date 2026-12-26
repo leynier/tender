@@ -67,6 +67,8 @@ export interface MachineView {
   dailyBudget: number | null;
   /** False while its provider is turned off: nothing wakes it. */
   providerEnabled: boolean;
+  /** Why nothing can wake it now (its provider is off or its plan is used up), or null. */
+  blocked: string | null;
   proxyUrl: string;
   /** The T3 servers it is linked into, with each link's expiry. */
   links: { target: string; url: string; expiresAt: string }[];
@@ -90,6 +92,15 @@ class KeyedMutex {
   }
 }
 
+/** Keeps machines from starting once a provider's plan is nearly used up (see costs.ts). */
+export interface PlanGuard {
+  /** Why the plan allows no new machine time, or null. */
+  refusal(name: ProviderName): string | null;
+  /** Whether the user accepted extra billing for this plan period. */
+  overage(name: ProviderName): boolean;
+  setOverage(name: ProviderName, allowed: boolean): void;
+}
+
 export interface MachineEvents {
   /** A machine's state or addresses changed; proxies re-read it. */
   changed: [MachineRow];
@@ -104,6 +115,7 @@ export class Machines extends EventEmitter<MachineEvents> {
   readonly providers: Map<ProviderName, Provider>;
   readonly defaultProvider: ProviderName;
   private readonly assets: MachineAssets;
+  planGuard: PlanGuard = { refusal: () => null, overage: () => false, setOverage: () => {} };
 
   constructor(config: Config, store: Store, providers: Map<ProviderName, Provider>, defaultProvider: ProviderName, assets: MachineAssets) {
     super();
@@ -146,6 +158,7 @@ export class Machines extends EventEmitter<MachineEvents> {
         (this.store.db.prepare("SELECT reason FROM wakes WHERE machine_id = ? ORDER BY at DESC LIMIT 1").get(row.id) as { reason: string } | undefined)?.reason ?? null,
       dailyBudget: row.dailyBudget,
       providerEnabled: this.providerEnabled(row.provider),
+      blocked: this.wakeRefusal(row),
       proxyUrl: `http://${this.config.publicHost}:${row.port}`,
       links: (
         this.store.db.prepare("SELECT target, url, expires_at AS expiresAt FROM links WHERE machine_id = ? ORDER BY target").all(row.id) as {
@@ -196,7 +209,14 @@ export class Machines extends EventEmitter<MachineEvents> {
     const rows = this.list();
     return [...this.providers.keys()].map((name) => {
       const own = rows.filter((r) => r.provider === name);
-      return { name, enabled: this.providerEnabled(name), machines: own.length, awake: own.filter((r) => r.state !== "sleeping").length };
+      return {
+        name,
+        enabled: this.providerEnabled(name),
+        planRefusal: this.planGuard.refusal(name),
+        overage: this.planGuard.overage(name),
+        machines: own.length,
+        awake: own.filter((r) => r.state !== "sleeping").length,
+      };
     });
   }
 
@@ -204,36 +224,50 @@ export class Machines extends EventEmitter<MachineEvents> {
     return JSON.parse(this.store.get(DISABLED_PROVIDERS_KEY) ?? "[]") as string[];
   }
 
-  /** The provider for a machine when none is named: the default one, or another while that is off. */
+  /** The provider for a machine when none is named: the default one, or another while that cannot start any. */
   enabledDefaultProvider(): ProviderName {
-    if (this.providerEnabled(this.defaultProvider)) return this.defaultProvider;
-    const other = [...this.providers.keys()].find((name) => this.providerEnabled(name));
-    if (!other) throw new HttpError(409, "every provider is turned off in tender", "provider_off");
-    return other;
+    if (!this.providerRefusal(this.defaultProvider)) return this.defaultProvider;
+    const names = [...this.providers.keys()];
+    const other = names.find((name) => !this.providerRefusal(name));
+    if (other) return other;
+    if (names.every((name) => !this.providerEnabled(name))) throw new HttpError(409, "every provider is turned off in tender", "provider_off");
+    throw new HttpError(409, names.map((name) => this.providerRefusal(name)).join("; "), "plan_used");
   }
 
-  /** Why nothing may start a machine of this provider, or null. */
-  private offReason(name: ProviderName): string | null {
-    return this.providerEnabled(name) ? null : `${name} is turned off in tender; turn it on in the panel or with: tender provider ${name} on`;
+  /**
+   * Why nothing may start a machine of this provider, or null. `essential` starts (keeping a disk,
+   * checking a machine before its deletion) are short and pass a used-up plan, never the switch.
+   */
+  providerRefusal(name: ProviderName, opts: { essential?: boolean } = {}): string | null {
+    if (!this.providerEnabled(name)) return `${name} is turned off in tender; turn it on in the panel or with: tender provider ${name} on`;
+    return opts.essential ? null : this.planGuard.refusal(name);
+  }
+
+  private assertCanStart(name: ProviderName, opts: { essential?: boolean } = {}) {
+    const refusal = this.providerRefusal(name, opts);
+    if (refusal) throw new HttpError(409, refusal, this.providerEnabled(name) ? "plan_used" : "provider_off");
   }
 
   /** Why `row` cannot be woken now, or null. */
-  wakeRefusal(row: MachineRow): string | null {
-    return this.offReason(row.provider);
+  wakeRefusal(row: MachineRow, opts: { essential?: boolean } = {}): string | null {
+    return this.providerRefusal(row.provider, opts);
   }
 
   /**
    * Turns a provider on or off. Off, nothing creates or wakes its machines, and the awake ones go to
    * sleep: idle ones now, one with an agent at work when it finishes, or all at once with `force`.
+   * `overage` turns it on past its plan, for this plan period; turning it off ends that.
    */
-  async setProviderEnabled(name: string, enabled: boolean, opts: { force?: boolean } = {}): Promise<ProviderSwitch> {
+  async setProviderEnabled(name: string, enabled: boolean, opts: { force?: boolean; overage?: boolean } = {}): Promise<ProviderSwitch> {
     if (!isProviderName(name) || !this.providers.has(name)) {
       throw new HttpError(400, `provider must be one of ${[...this.providers.keys()].join(", ")}`, "bad_provider");
     }
+    if (!enabled) this.planGuard.setOverage(name, false);
+    else if (opts.overage) this.planGuard.setOverage(name, true);
     const disabled = this.disabledProviders().filter((p) => p !== name);
     this.store.set(DISABLED_PROVIDERS_KEY, JSON.stringify(enabled ? disabled : [...disabled, name]));
-    log("provider.switched", { provider: name, enabled, force: opts.force === true });
-    const result: ProviderSwitch = { provider: name, enabled, sleeping: [], working: [], failed: [] };
+    log("provider.switched", { provider: name, enabled, force: opts.force === true, overage: opts.overage === true });
+    const result: ProviderSwitch = { provider: name, enabled, planRefusal: this.planGuard.refusal(name), sleeping: [], working: [], failed: [] };
     const rows = this.list().filter((r) => r.provider === name);
     if (!enabled) {
       await Promise.all(
@@ -265,8 +299,7 @@ export class Machines extends EventEmitter<MachineEvents> {
       throw new HttpError(400, `provider must be one of ${[...this.providers.keys()].join(", ")}`, "bad_provider");
     }
     const provider = this.providers.get(providerName)!;
-    const off = this.offReason(providerName);
-    if (off) throw new HttpError(409, off, "provider_off");
+    this.assertCanStart(providerName);
     if (this.store.machine(name)) throw new HttpError(409, `a machine named ${name} exists`, "name_taken");
     const id = `m${randomBytes(5).toString("hex")}`;
     const row: MachineRow = {
@@ -445,13 +478,16 @@ export class Machines extends EventEmitter<MachineEvents> {
    * Resumes a stopped machine and waits until T3 answers. Concurrent callers share one wake.
    * `reason` lands in the wake log (the RPC or route that caused it).
    */
-  wake(idOrName: string, reason: string): Promise<MachineRow> {
+  wake(idOrName: string, reason: string, opts: { essential?: boolean } = {}): Promise<MachineRow> {
     const row = this.get(idOrName);
     const pending = this.waking.get(row.id);
     if (pending) return pending;
     // A machine still running (an agent finishing its work) can be used; one asleep stays asleep.
-    const off = row.state === "running" ? null : this.offReason(row.provider);
-    if (off) return Promise.reject(new HttpError(409, off, "provider_off"));
+    try {
+      if (row.state !== "running") this.assertCanStart(row.provider, opts);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const started = Date.now();
     const wakeId = Number(
       this.store.db.prepare("INSERT INTO wakes (machine_id, at, reason) VALUES (?, ?, ?)").run(row.id, started, reason).lastInsertRowid,
@@ -461,7 +497,7 @@ export class Machines extends EventEmitter<MachineEvents> {
         .prepare("UPDATE wakes SET ok = ?, duration_ms = ?, error = ? WHERE id = ?")
         .run(ok ? 1 : 0, Date.now() - started, error ?? null, wakeId);
     const promise = this.mutex
-      .run(row.id, () => this.doWake(row.id))
+      .run(row.id, () => this.doWake(row.id, undefined, opts))
       .then(
         (r) => {
           finish(true);
@@ -484,7 +520,7 @@ export class Machines extends EventEmitter<MachineEvents> {
     return this.waking.has(id);
   }
 
-  private async doWake(id: string, size?: MachineSize): Promise<MachineRow> {
+  private async doWake(id: string, size?: MachineSize, opts: { essential?: boolean } = {}): Promise<MachineRow> {
     let row = this.get(id);
     if (!row.sandboxId || !row.upstreamUrl) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
     const provider = this.providerFor(row);
@@ -494,8 +530,7 @@ export class Machines extends EventEmitter<MachineEvents> {
     sandbox = await this.waitStopped(provider, sandbox);
     const sandboxId = row.sandboxId;
     // Turned off while this wake waited its turn.
-    const off = isSandboxRunning(sandbox) ? null : this.offReason(row.provider);
-    if (off) throw new HttpError(409, off, "provider_off");
+    if (!isSandboxRunning(sandbox)) this.assertCanStart(row.provider, opts);
     row = this.update(id, { state: "waking" });
     if (!isSandboxRunning(sandbox)) {
       await provider.resume(sandboxId, size ? { size } : {});
@@ -605,8 +640,7 @@ export class Machines extends EventEmitter<MachineEvents> {
 
   async keepAwake(idOrName: string, minutes: number | null): Promise<WatchdogStatus> {
     let row = this.get(idOrName);
-    const off = minutes === 0 ? null : this.offReason(row.provider);
-    if (off) throw new HttpError(409, off, "provider_off");
+    if (minutes !== 0) this.assertCanStart(row.provider);
     const refused = minutes === 0 ? null : this.keepAwakeGuard(row);
     if (refused) throw new HttpError(409, `${refused}; raise the budget to keep it awake`, "over_budget");
     if (row.state !== "running") row = await this.wake(row.id, "keep-awake");
@@ -621,8 +655,7 @@ export class Machines extends EventEmitter<MachineEvents> {
     const row = this.get(idOrName);
     if (row.size === size) return row;
     // A resize ends with a wake.
-    const off = this.offReason(row.provider);
-    if (off) throw new HttpError(409, off, "provider_off");
+    this.assertCanStart(row.provider);
     return this.mutex.run(row.id, async () => {
       if (!row.sandboxId) throw new HttpError(409, "machine is not provisioned", "not_provisioned");
       const provider = this.providerFor(row);
@@ -765,6 +798,10 @@ PY`,
 export interface ProviderView {
   name: ProviderName;
   enabled: boolean;
+  /** Why its plan allows no new machine time, or null. */
+  planRefusal: string | null;
+  /** Extra billing past the plan is accepted for this plan period. */
+  overage: boolean;
   machines: number;
   awake: number;
 }
@@ -773,6 +810,8 @@ export interface ProviderView {
 export interface ProviderSwitch {
   provider: ProviderName;
   enabled: boolean;
+  /** On, but its plan is used up: nothing starts until extra billing is accepted. */
+  planRefusal: string | null;
   /** Going to sleep now. */
   sleeping: string[];
   /** An agent is working there: it sleeps when the agent finishes. */

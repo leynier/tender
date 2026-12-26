@@ -1,9 +1,10 @@
 // What machines cost, from each provider's own meter: per machine today and this month, the total
 // for every tender sandbox (deleted ones included), the account plan and credits, and daily
 // budgets. Past a budget tender drops keep-awake holds so idle machines can sleep; it never stops a
-// running agent.
+// running agent. A provider whose plan is nearly used up starts nothing more, so its machines do not
+// run on extra billing the user has not accepted.
 
-import type { Machines } from "./machines.ts";
+import type { Machines, PlanGuard } from "./machines.ts";
 import type { MachineRow } from "./store.ts";
 import type { AccountSummary, ProviderName } from "./provider.ts";
 import { HttpError } from "../shared/http.ts";
@@ -58,7 +59,21 @@ const round = (n: number) => Math.round(n * 1e6) / 1e6;
 /** Cents, or four decimals below a cent so a small budget still reads. */
 const usd = (n: number) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 
-export class Costs {
+const overageKey = (name: ProviderName) => `overage:${name}`;
+
+/** What is left of an account's plan, or null when the provider gives no figures for one. */
+export function planLeft(a: AccountSummary): { left: number; total: number; text: string } | null {
+  if (a.includedHours !== null && a.includedHoursRemaining !== null) {
+    return { left: a.includedHoursRemaining, total: a.includedHours, text: `${a.includedHoursRemaining.toFixed(1)} of ${a.includedHours.toFixed(0)} hours left` };
+  }
+  const credit = a.creditRemainingDollars;
+  if (a.planDollars !== null && credit !== null && credit !== undefined) {
+    return { left: credit, total: a.planDollars, text: `$${credit.toFixed(2)} of $${a.planDollars.toFixed(2)} left` };
+  }
+  return null;
+}
+
+export class Costs implements PlanGuard {
   private readonly machines: Machines;
   private readonly dailyBudget: number | null;
   private report: CostReport | null = null;
@@ -69,9 +84,42 @@ export class Costs {
   /** Wake windows that closed never change: their cost is kept for the run. */
   private readonly wakeCache = new Map<string, Spend>();
 
-  constructor(machines: Machines, dailyBudget: number | null) {
+  /** Each provider's last known plan; a failed read keeps the one before. */
+  private readonly plans = new Map<ProviderName, AccountSummary>();
+  private readonly planReservePercent: number;
+
+  /** `planReservePercent` of a plan is left unused; 0 turns the plan guard off. */
+  constructor(machines: Machines, dailyBudget: number | null, planReservePercent = 0) {
     this.machines = machines;
     this.dailyBudget = dailyBudget;
+    this.planReservePercent = planReservePercent;
+  }
+
+  /** Why `name`'s plan allows no new machine time, or null. */
+  refusal(name: ProviderName): string | null {
+    const account = this.plans.get(name);
+    if (!account || this.planReservePercent <= 0 || this.overage(name)) return null;
+    const plan = planLeft(account);
+    if (!plan || !(plan.total > 0) || plan.left > (plan.total * this.planReservePercent) / 100) return null;
+    // A renewed plan counts at once, before its new figures arrive.
+    if (account.periodEnd && Date.parse(account.periodEnd) <= Date.now()) return null;
+    const until = account.periodEnd ? ` until ${account.periodEnd.slice(0, 10)}` : "";
+    return `${name}'s plan is ${plan.left > 0 ? "nearly used up" : "used up"} (${plan.text}${until}); to accept extra billing use the panel or: tender provider ${name} on --overage`;
+  }
+
+  overage(name: ProviderName): boolean {
+    const accepted = this.machines.store.get(overageKey(name));
+    const account = this.plans.get(name);
+    return accepted !== undefined && account !== undefined && accepted === (account.periodEnd ?? "");
+  }
+
+  /** Accepts extra billing until this plan period ends, or takes that back. */
+  setOverage(name: ProviderName, allowed: boolean) {
+    if (!allowed) return void this.machines.store.delete(overageKey(name));
+    const account = this.plans.get(name);
+    if (!account) throw new HttpError(409, `${name}'s plan has not been read yet; try again in a minute`, "plan_unknown");
+    this.machines.store.set(overageKey(name), account.periodEnd ?? "");
+    log("plan.overage_accepted", { provider: name, until: account.periodEnd });
   }
 
   /** Called with every new report (the web panel's live updates). */
@@ -165,9 +213,24 @@ export class Costs {
       accounts,
     };
     this.report = report;
+    this.readPlans(accounts, rows);
     for (const fn of this.listeners) fn(report);
     await this.enforce(report, rows);
     return report;
+  }
+
+  /** Keeps the plans that were read, and says when one starts or stops blocking its machines. */
+  private readPlans(accounts: AccountSummary[], rows: MachineRow[]) {
+    for (const account of accounts) {
+      const name = account.provider;
+      if (!name || !planLeft(account)) continue;
+      const before = this.refusal(name);
+      this.plans.set(name, account);
+      const now = this.refusal(name);
+      if ((before === null) === (now === null)) continue;
+      log(now ? "plan.used_up" : "plan.available", { provider: name, left: planLeft(account)!.text, periodEnd: account.periodEnd });
+      for (const row of rows) if (row.provider === name) this.machines.emit("changed", row);
+    }
   }
 
   private store(row: MachineRow, day: string, spend: Spend) {
@@ -202,7 +265,7 @@ export class Costs {
     return null;
   }
 
-  /** Past a budget: say so once a day and drop keep-awake holds, so idle machines sleep. */
+  /** Past a budget or a plan: say so once a day and drop keep-awake holds, so idle machines sleep. */
   private async enforce(report: CostReport, rows: MachineRow[]) {
     const scopes: { key: string; rows: MachineRow[]; detail: Record<string, unknown> }[] = [];
     if (report.budget.overBudget) {
@@ -212,6 +275,9 @@ export class Costs {
       if (!m.overBudget) continue;
       const row = rows.find((r) => r.name === m.name);
       if (row) scopes.push({ key: row.id, rows: [row], detail: { scope: m.name, today: m.today.dollars, budget: m.dailyBudget } });
+    }
+    for (const name of this.machines.providers.keys()) {
+      if (this.refusal(name)) scopes.push({ key: `plan:${name}`, rows: rows.filter((r) => r.provider === name), detail: { scope: `${name} plan` } });
     }
     for (const scope of scopes) {
       if (this.warned.get(scope.key) !== report.day) {
