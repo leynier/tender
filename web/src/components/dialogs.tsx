@@ -21,7 +21,8 @@ export type DialogKind =
   | "antigravity"
   | "delete"
   | "forget-antigravity"
-  | "provider-off";
+  | "provider-off"
+  | "overage";
 
 export interface DialogState {
   kind: DialogKind;
@@ -195,6 +196,18 @@ export function ProviderOffDialog({
         </Field>
       )}
     </FormDialog>
+  );
+}
+
+export function OverageDialog({ provider, onClose, onAllow }: { provider: Provider; onClose: () => void; onAllow: () => Promise<void> }) {
+  return (
+    <FormDialog
+      title={`Allow extra billing on ${provider.name}?`}
+      description={`Its machines start again, and ${provider.name} charges their time on top of your plan. This ends when the plan renews or you turn ${provider.name} off.`}
+      submitLabel="Allow extra billing"
+      onClose={onClose}
+      submit={onAllow}
+    />
   );
 }
 
@@ -478,6 +491,7 @@ export function AntigravityDialog({ machine, onClose }: { machine: Machine; onCl
 
 export function DeleteDialog({ machine, onClose, run }: { machine: Machine; onClose: () => void; run: Runner }) {
   const [confirm, setConfirm] = useState("");
+  const [unsaved, setUnsaved] = useState("keep");
   return (
     <FormDialog
       title={`Delete ${machine.name}?`}
@@ -490,7 +504,16 @@ export function DeleteDialog({ machine, onClose, run }: { machine: Machine; onCl
           toast.error(`Type ${machine.name} exactly to delete it`);
           return false;
         }
-        run(machine, "Delete", () => api("DELETE", machinePath(machine.name)), `${machine.name} was deleted`);
+        const query = unsaved === "keep" ? "" : `?${unsaved}=1`;
+        run(
+          machine,
+          "Delete",
+          async () => {
+            const out = await api<{ saved: string | null }>("DELETE", machinePath(machine.name, query));
+            if (out.saved) toast.info("Its unsaved work was copied", { description: `In tender's container: ${out.saved}`, duration: Infinity, closeButton: true });
+          },
+          `${machine.name} was deleted`,
+        );
       }}
     >
       <div className="grid gap-1.5">
@@ -505,6 +528,18 @@ export function DeleteDialog({ machine, onClose, run }: { machine: Machine; onCl
         </div>
         <Input id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" autoCapitalize="off" />
       </div>
+      <Field label="If an agent is working or it has unpushed work" htmlFor="unsaved">
+        <ChoiceSelect
+          id="unsaved"
+          value={unsaved}
+          onValueChange={setUnsaved}
+          options={[
+            { value: "keep", label: "Keep the machine" },
+            { value: "force", label: "Save a copy of the work, then delete" },
+            { value: "discard", label: "Delete without checking" },
+          ]}
+        />
+      </Field>
     </FormDialog>
   );
 }

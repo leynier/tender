@@ -20,8 +20,8 @@ export function dueForRefresh(rows: MachineRow[], now: number, afterMs: number):
 interface Wakeable {
   list(): MachineRow[];
   /** Why a machine cannot be woken now (boat is turned off), or null. */
-  wakeRefusal(row: MachineRow): string | null;
-  wake(idOrName: string, reason: string): Promise<MachineRow>;
+  wakeRefusal(row: MachineRow, opts: { essential: boolean }): string | null;
+  wake(idOrName: string, reason: string, opts: { essential: boolean }): Promise<MachineRow>;
 }
 
 export class DiskKeeper {
@@ -46,9 +46,9 @@ export class DiskKeeper {
     const woken: string[] = [];
     try {
       for (const row of dueForRefresh(this.machines.list(), now, this.afterMs)) {
-        if (this.machines.wakeRefusal(row)) continue;
+        if (this.machines.wakeRefusal(row, { essential: true })) continue;
         try {
-          await this.machines.wake(row.id, REFRESH_REASON);
+          await this.machines.wake(row.id, REFRESH_REASON, { essential: true });
           woken.push(row.name);
           log("machine.disk_refreshed", { id: row.id, name: row.name, asleepDays: Math.floor((now - (row.lastSleepAt ?? now)) / DAY_MS) });
         } catch (error) {

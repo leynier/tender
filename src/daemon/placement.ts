@@ -38,7 +38,7 @@ export interface Candidate {
   working: number;
   hasProject: boolean;
   overBudget: boolean;
-  /** Its provider is turned off. */
+  /** Its provider is turned off or its plan is used up. */
   off?: boolean;
 }
 
@@ -145,8 +145,9 @@ export class Placement {
     if (provider && !this.machines.providers.has(provider as ProviderName)) {
       throw new HttpError(400, `provider must be one of ${[...this.machines.providers.keys()].join(", ")}`, "bad_provider");
     }
-    if (provider && !this.machines.providerEnabled(provider as ProviderName)) throw new HttpError(409, `${provider} is turned off in tender`, "provider_off");
-    // Fails here, before cloning or creating anything, when every provider is off.
+    const refusal = provider ? this.machines.providerRefusal(provider as ProviderName) : null;
+    if (refusal) throw new HttpError(409, refusal, "provider_off");
+    // Fails here, before cloning or creating anything, when no provider can start a machine.
     this.machines.enabledDefaultProvider();
     const project = opts.project ? await this.hub.findProject(opts.project) : null;
     const why = opts.reason?.trim() || "an agent's work";
@@ -165,7 +166,7 @@ export class Placement {
         working: withReserved(row.id, status ? status.workingThreads + status.workingSubagents : 0, this.reservations, now),
         hasProject: withProject.has(row.id),
         overBudget: this.costs.overBudget(row) !== null,
-        off: !this.machines.providerEnabled(row.provider),
+        off: this.machines.wakeRefusal(row) !== null,
       };
     });
     const choice = choose(candidates, {

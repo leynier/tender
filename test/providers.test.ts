@@ -99,8 +99,8 @@ describe("providers", () => {
     expect(machines.get("other").state).toBe("running");
     expect(machines.view(machines.get("idle")).providerEnabled).toBe(false);
     expect(machines.providerViews()).toEqual([
-      { name: "boat", enabled: true, machines: 1, awake: 1 },
-      { name: "instabox", enabled: false, machines: 3, awake: 2 },
+      { name: "boat", enabled: true, planRefusal: null, overage: false, machines: 1, awake: 1 },
+      { name: "instabox", enabled: false, planRefusal: null, overage: false, machines: 3, awake: 2 },
     ]);
   });
 
@@ -139,6 +139,26 @@ describe("providers", () => {
     expect(machines.enabledDefaultProvider()).toBe("instabox");
     await machines.setProviderEnabled("instabox", false);
     expect(() => machines.enabledDefaultProvider()).toThrow("every provider is turned off");
+  });
+
+  it("a used-up plan starts nothing but a short essential wake, and turning the provider on needs overage", async () => {
+    add("a", "boat", "sleeping");
+    add("up", "boat", "running");
+    store.updateMachine("m-a", { provisionRevision: (machines as unknown as { revision: string }).revision });
+    let accepted = false;
+    machines.planGuard = { refusal: (n) => (n === "boat" && !accepted ? "boat's plan is used up" : null), overage: () => accepted, setOverage: (_n, on) => void (accepted = on) };
+    await expect(machines.wake("a", "test")).rejects.toMatchObject({ code: "plan_used" });
+    await expect(machines.create("new", "default", "boat")).rejects.toThrow("used up");
+    expect((await machines.wake("up", "test")).state).toBe("running");
+    expect(machines.enabledDefaultProvider()).toBe("instabox");
+    expect(machines.view(machines.get("a")).blocked).toContain("used up");
+    expect(boat.calls).toEqual([]);
+    expect((await machines.wake("a", "disk", { essential: true })).state).toBe("running");
+    expect((await machines.setProviderEnabled("boat", true)).planRefusal).toContain("used up");
+    expect((await machines.setProviderEnabled("boat", true, { overage: true })).planRefusal).toBeNull();
+    await machines.setProviderEnabled("boat", false);
+    expect(accepted).toBe(false);
+    expect(machines.wakeRefusal(machines.get("a"), { essential: true })).toContain("turned off");
   });
 
   it("a wake records the T3 the machine really runs, and moves it back to a nightly", async () => {

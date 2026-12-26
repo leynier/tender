@@ -73,7 +73,8 @@ const linkSweep = setInterval(() => {
     hub.syncModelPrefsSoon(row);
   }
 }, 10 * 60_000);
-const costs = new Costs(machines, config.dailyBudget);
+const costs = new Costs(machines, config.dailyBudget, config.planReservePercent);
+machines.planGuard = costs;
 machines.keepAwakeGuard = (row) => costs.overBudget(row);
 // Each provider's meter, every 5 minutes: daily totals, budgets, and a forgotten keep-awake the same day.
 const costSweep = setInterval(() => void costs.refresh().catch((error) => log("costs.refresh_failed", { error: String(error) })), 5 * 60_000);

@@ -14,6 +14,7 @@ import {
   DeleteDialog,
   ForgetAntigravityDialog,
   KeepAwakeDialog,
+  OverageDialog,
   PairDialog,
   ProjectDialog,
   ProviderOffDialog,
@@ -90,23 +91,30 @@ function planLeft(a: CostAccount | undefined): { text: string; warn: boolean } {
   return { text: spent || "No plan figures", warn: false };
 }
 
-function ProviderCard({ provider: p, account, busy, onSwitch }: { provider: Provider; account: CostAccount | undefined; busy: boolean; onSwitch: () => void }) {
+function ProviderCard({ provider: p, account, busy, onSwitch, onOverage }: { provider: Provider; account: CostAccount | undefined; busy: boolean; onSwitch: () => void; onOverage: () => void }) {
   const plan = planLeft(account);
   return (
     <Card size="sm">
       <CardContent className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="font-semibold">
-            {p.name} <span className={`text-sm font-normal ${p.enabled ? "text-emerald-300" : "text-muted-foreground"}`}>{p.enabled ? "on" : "off"}</span>
+            {p.name} <span className={`text-sm font-normal ${p.enabled && !p.planRefusal ? "text-emerald-300" : "text-muted-foreground"}`}>{!p.enabled ? "off" : p.planRefusal ? "paused: plan used up" : p.overage ? "on, extra billing accepted" : "on"}</span>
           </p>
           <p className={`text-sm ${plan.warn ? "text-destructive" : "text-muted-foreground"}`}>{plan.text}</p>
           <p className="text-xs text-muted-foreground">
             {p.awake} of {p.machines} awake
           </p>
         </div>
-        <Button variant="outline" size="sm" disabled={busy} onClick={onSwitch}>
-          <Power /> {p.enabled ? "Turn off" : "Turn on"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {p.enabled && p.planRefusal && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={onOverage}>
+              Allow extra billing
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={busy} onClick={onSwitch}>
+            <Power /> {p.enabled ? "Turn off" : "Turn on"}
+          </Button>
+        </div>
       </CardContent>
     </Card>
   );
@@ -202,11 +210,12 @@ export function App() {
   );
 
   const switchProvider = useCallback(
-    async (name: string, enabled: boolean, force = false) => {
+    async (name: string, enabled: boolean, opts: { force?: boolean; overage?: boolean } = {}) => {
       setBusy((b) => new Set(b).add(`provider:${name}`));
       try {
-        const out = await api<ProviderSwitch>("POST", `/providers/${encodeURIComponent(name)}`, { enabled, force });
+        const out = await api<ProviderSwitch>("POST", `/providers/${encodeURIComponent(name)}`, { enabled, ...opts });
         const notes = [
+          out.enabled && out.planRefusal ? "Its plan is used up, so nothing starts until you allow extra billing." : "",
           out.working.length ? `${out.working.join(", ")} will sleep when the agent finishes.` : "",
           ...out.failed.map((f) => `${f.machine}: ${f.error}`),
         ].filter(Boolean);
@@ -306,6 +315,7 @@ export function App() {
                 account={costs?.accounts?.find((account) => account.provider === p.name)}
                 busy={busy.has(`provider:${p.name}`)}
                 onSwitch={() => (p.enabled ? setDialog({ kind: "provider-off", provider: p }) : void switchProvider(p.name, true))}
+                onOverage={() => setDialog({ kind: "overage", provider: p })}
               />
             ))}
           </section>
@@ -416,7 +426,10 @@ export function App() {
       {dialog?.kind === "antigravity" && dialog.machine && <AntigravityDialog machine={dialog.machine} onClose={close} />}
       {dialog?.kind === "delete" && dialog.machine && <DeleteDialog machine={dialog.machine} onClose={close} run={run} />}
       {dialog?.kind === "provider-off" && dialog.provider && (
-        <ProviderOffDialog provider={dialog.provider} onClose={close} onTurnOff={(force) => switchProvider(dialog.provider!.name, false, force)} />
+        <ProviderOffDialog provider={dialog.provider} onClose={close} onTurnOff={(force) => switchProvider(dialog.provider!.name, false, { force })} />
+      )}
+      {dialog?.kind === "overage" && dialog.provider && (
+        <OverageDialog provider={dialog.provider} onClose={close} onAllow={() => switchProvider(dialog.provider!.name, true, { overage: true })} />
       )}
       {dialog?.kind === "forget-antigravity" && <ForgetAntigravityDialog onClose={close} />}
       <Toaster position="bottom-center" />

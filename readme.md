@@ -38,6 +38,8 @@ tender runs [T3 Code](https://github.com/pingdotgg/t3code) machines on [boat.dev
 - **Web panel.** Every CLI action from a desktop or a phone, pairing QR codes, and a wake log with the cost of each wake. Dark, built with Vite, React, Tailwind CSS and shadcn/ui.
 - **Costs and budgets.** Spend per machine today and this month from each provider's meter, the total including deleted machines, the plan hours or instabox credits left, and the cost of each wake. Daily budgets per machine and in total drop keep-awake holds once spent; a working agent is never stopped.
 - **A switch per provider.** Turn boat or instabox off in the panel, the CLI or MCP when its plan runs out: its machines go to sleep and nothing wakes them or creates more until you turn it on. An agent at work finishes first unless you stop it too. T3 Code still shows their chats; a message sent to one is refused with the reason.
+- **Stops at the end of the plan.** When only `TENDER_PLAN_RESERVE_PERCENT` of a provider's plan is left (2 by default: boat's included hours, instabox's monthly allowance), tender creates and wakes no more of its machines and drops their keep-awake holds. Agents at work finish. It starts again when the plan renews, or at once if you accept extra billing until then: **Allow extra billing** in the panel, or `tender provider boat on --overage`.
+- **Deleting keeps your work.** Before it deletes a machine, tender wakes it and reads its Git checkouts, T3 Code's worktrees included. With an agent at work, uncommitted changes, stashes or commits on no remote, the machine stays and tender lists what it found. `--force` first copies that work to the `rescue` folder of tender's data volume, as patches and Git bundles with a manifest; `--discard` deletes without checking. Ignored files and folders outside Git are not checked.
 - **Sleeping machines keep their disks.** Asleep, a machine costs only its disk, so a few machines created ahead and left asleep are cheap and wake in seconds. boat keeps a stopped disk 14 days and may delete it later, so tender wakes a boat machine once it has slept `TENDER_BOAT_REFRESH_DAYS` (13 by default; 0 turns it off). It goes back to sleep a few minutes later and picks up pending updates meanwhile. instabox has no such limit.
 - **Agents place their own work.** `acquire_machine` hands an agent the machine to delegate to: one with a free agent slot (where the project already is, awake before asleep), woken, linked and with the project cloned, or a new one when every machine is full and `TENDER_MAX_MACHINES` allows. Slots per size: small 1, default 2, large 4, xlarge 8.
 - **CLI, JSON API and MCP server.** Agents can create, wake, pair and budget machines themselves.
@@ -70,19 +72,20 @@ tender resize <machine> large      # small, default, large or xlarge
 tender wakes <machine> --costs     # what woke it, why, and what each wake cost
 tender budget <machine> 2          # daily budget in dollars, or off
 tender provider instabox off       # nothing creates or wakes its machines until: tender provider instabox on
+tender provider boat on --overage  # keep going past the plan, billed extra, until it renews
 tender clients <machine>           # paired apps; revoke one with: tender revoke <machine> <client>
 tender projects                    # projects on the hub T3
 tender add-project <machine> <project>       # copy one, with its .env files
 tender signin <machine> antigravity          # then --code <code from Google>
 tender panel                       # the web panel's addresses
-tender rm <machine> --yes
+tender rm <machine> --yes          # refused with unpushed work: --force saves a copy first, --discard skips the check
 ```
 
 Run them with `docker compose exec tender tender ...` on the host, or from any computer that reaches the API with `TENDER_API` and `TENDER_TOKEN` set. `tender --help` lists every command, including `link`, `reprovision` and `status`.
 
 **Web panel.** On the private network, open `http://<host>:3001/` (no token; anyone who reaches `TENDER_BIND_IP` can use it). It is also at `/panel/` on the API port, or `https://panel.<domain>/panel/` with HTTPS, where it asks for the API token.
 
-**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `acquire_machine`, `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `set_provider`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`, `wait_for_job`. It speaks MCP 2026-07-28 next to the earlier revisions. Slow tools (creating, acquiring, waking, resizing, adding a project) answer as [MCP tasks](https://modelcontextprotocol.io/extensions/tasks/overview) for clients with that extension, such as Claude Code, which hands the agent the result when it is done; other clients get a job within 40 seconds that `wait_for_job` collects. [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) (push and poll) publish `machine.state_changed`: a machine became ready, went to sleep or was deleted.
+**MCP server.** `http://<host>:47790/mcp` with the API token as bearer, or `http://<host>:3001/api/mcp` without a token from the private network (what to add in each T3 Code's MCP settings). Tools: `acquire_machine`, `list_machines`, `create_machine`, `wake_machine`, `sleep_machine`, `keep_awake`, `resize_machine`, `pair_machine`, `machine_wakes`, `machine_costs`, `set_machine_budget`, `set_provider`, `list_hub_projects`, `add_project`, `antigravity_sign_in`, `delete_machine`, `wait_for_job`. It speaks MCP 2026-07-28 next to the earlier revisions. Slow tools (creating, acquiring, waking, resizing, adding a project, deleting) answer as [MCP tasks](https://modelcontextprotocol.io/extensions/tasks/overview) for clients with that extension, such as Claude Code, which hands the agent the result when it is done; other clients get a job within 40 seconds that `wait_for_job` collects. [MCP Events](https://modelcontextprotocol.io/extensions/events/overview) (push and poll) publish `machine.state_changed`: a machine became ready, went to sleep or was deleted.
 
 ## How it works
 
@@ -100,7 +103,7 @@ flowchart LR
 
 ## Configuration
 
-- [`.env.example`](.env.example) documents every setting: bind address and ports, the boat and instabox providers, ccs-remote and NetBird, the hub and `TENDER_LINK_PEERS`, `TENDER_SLEEP_AFTER_SECS`, `TENDER_DAILY_BUDGET`, the panel port, HTTPS, and the optional `TENDER_MACHINE_CONFIG_DIR`.
+- [`.env.example`](.env.example) documents every setting: bind address and ports, the boat and instabox providers, ccs-remote and NetBird, the hub and `TENDER_LINK_PEERS`, `TENDER_SLEEP_AFTER_SECS`, `TENDER_DAILY_BUDGET`, `TENDER_PLAN_RESERVE_PERCENT`, `TENDER_BOAT_ORG` (the Boat account machines belong to), the panel port, HTTPS, and the optional `TENDER_MACHINE_CONFIG_DIR`.
 - Secrets live in `TENDER_SECRETS_HOST_DIR`, one file each, mode 0600: `api-token` (from `make secrets`), at least one of `boat-api-key` or `instabox-api-key`, and optionally `netbird-setup-key`, `ccs-token`, `hub-token`, `peer-<name>-token`, `copilot-token` (a GitHub token with Copilot access), `opencode-auth` (the hub's `~/.local/share/opencode/auth.json`, copied to machines that have no OpenCode login) and `machine-env` (extra `KEY=VALUE` lines for T3 on every machine). `.env.example` lists the scopes for the T3 tokens.
 - Providers: `TENDER_DEFAULT_PROVIDER` names the provider `new` and `acquire` use when none is passed (`boat` or `instabox`). `TENDER_INSTABOX_TEMPLATE` defaults to `agent-browser`; do not point it at instabox's `t3` template, whose T3 server uses port 3774 that tender's watchdog needs.
 - HTTPS: set `TENDER_HTTPS_DOMAIN`, point a wildcard DNS record at `TENDER_BIND_IP`, run `make cert` (Cloudflare DNS-01) and `make install-cert-timer` to renew daily. Chrome asks once to let the site reach your local network: allow it.

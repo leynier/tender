@@ -7,6 +7,7 @@ import type { Hub } from "./hub.ts";
 import type { Costs } from "./costs.ts";
 import type { Placement } from "./placement.ts";
 import type { Events } from "./events.ts";
+import { deleteMachine } from "./deletion.ts";
 import { HttpError, readJson } from "../shared/http.ts";
 import { T3_VERSION } from "../policies/generated/rpc.ts";
 import { TENDER_VERSION } from "../shared/version.ts";
@@ -39,9 +40,9 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
   router.add("GET", "/providers", () => ({ providers: machines.providerViews() }));
 
   router.add("POST", "/providers/:name", async ({ params, req }) => {
-    const body = await readJson<{ enabled?: boolean; force?: boolean }>(req);
+    const body = await readJson<{ enabled?: boolean; force?: boolean; overage?: boolean }>(req);
     if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled must be true or false", "bad_enabled");
-    return machines.setProviderEnabled(params.name!, body.enabled, { force: body.force === true });
+    return machines.setProviderEnabled(params.name!, body.enabled, { force: body.force === true, overage: body.overage === true });
   });
 
   router.add("GET", "/machines", () => ({
@@ -142,10 +143,7 @@ export function registerApi(router: Router, { machines, monitor, pairing, proxie
     return { ...machines.view(machines.get(row.id)), links };
   });
 
-  router.add("DELETE", "/machines/:id", async ({ params }) => {
-    const row = machines.get(params.id!);
-    await hub.unlink(row);
-    await machines.remove(row.id);
-    return { ok: true };
-  });
+  router.add("DELETE", "/machines/:id", ({ params, url }) =>
+    deleteMachine({ machines, hub }, params.id!, { force: url.searchParams.get("force") === "1", discard: url.searchParams.get("discard") === "1" }),
+  );
 }
