@@ -50,9 +50,12 @@ export class BoatError extends ProviderError {
 export class Boat {
   private readonly apiKey: string;
   private readonly baseUrl: string;
-  constructor(apiKey: string, baseUrl = "https://boat.dev/api/v1") {
+  /** The wallet every call lists, reads and bills: `personal`, or an organization's name or id. */
+  private readonly org: string;
+  constructor(apiKey: string, baseUrl = "https://boat.dev/api/v1", org = "personal") {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
+    this.org = org;
   }
 
   private async call<T>(
@@ -61,7 +64,7 @@ export class Boat {
     body?: unknown,
     opts: { timeoutMs?: number; idempotencyKey?: string; headers?: Record<string, string> } = {},
   ): Promise<T> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.apiKey}`, ...opts.headers };
+    const headers: Record<string, string> = { authorization: `Bearer ${this.apiKey}`, "x-boat-org": this.org, ...opts.headers };
     if (body !== undefined) headers["content-type"] = "application/json";
     if (opts.idempotencyKey) headers["idempotency-key"] = opts.idempotencyKey;
     let res: Response;

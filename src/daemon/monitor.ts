@@ -1,7 +1,7 @@
 import type { Machines } from "./machines.ts";
 import type { MachineRow } from "./store.ts";
 import type { WatchdogStatus } from "./watchdogclient.ts";
-import { isSandboxRunning, isSandboxStopped, isProviderName, type Provider, type ProviderName, type ProviderSandbox } from "./provider.ts";
+import { isSandboxRunning, isSandboxStopped, isProviderName, ProviderError, type Provider, type ProviderName, type ProviderSandbox } from "./provider.ts";
 import { errorMessage, log } from "../shared/log.ts";
 
 const WATCHDOG_POLL_MS = 5_000;
@@ -205,7 +205,8 @@ export class Monitor {
         if (Date.now() - item.since > REAPER_WARN_MS) log("reaper.stuck", { sandboxId: item.id, reason: item.reason, error: errorMessage(error) });
       }
     }
-    // Confirmed only by the provider's list, never by a delete's answer alone.
+    // Confirmed only by the provider's list and its answer for that sandbox, never by a delete's
+    // answer alone: a list read from another account has none of tender's sandboxes.
     const present = new Map<ProviderName, Set<string>>();
     for (const name of providerNames) {
       const provider = this.machines.providers.get(name) as Provider;
@@ -217,10 +218,21 @@ export class Monitor {
     }
     for (const item of queue) {
       const gone = present.get(item.provider as ProviderName);
-      if (gone && !gone.has(item.id)) {
+      if (gone && !gone.has(item.id) && (await this.isGone(item.provider as ProviderName, item.id))) {
         this.machines.store.db.prepare("DELETE FROM reaper WHERE sandbox_id = ?").run(item.id);
         log("reaper.deleted", { sandboxId: item.id, reason: item.reason });
       }
+    }
+  }
+
+  private async isGone(name: ProviderName, id: string): Promise<boolean> {
+    try {
+      const sandbox = await this.machines.providers.get(name)!.get(id);
+      return sandbox.rawState === "cancelled" || sandbox.rawState === "deleted";
+    } catch (error) {
+      if (error instanceof ProviderError && (error.providerStatus === 404 || error.providerCode === "not_found")) return true;
+      log("reaper.check_failed", { provider: name, sandboxId: id, error: errorMessage(error) });
+      return false;
     }
   }
 
